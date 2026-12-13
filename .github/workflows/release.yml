@@ -23,6 +23,9 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -80,7 +83,19 @@ jobs:
       - name: 构建 release APK
         env:
           DSHA_REQUIRE_RELEASE_SIGNING: '1'
-        run: ./gradlew assembleRelease
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::正式版本标签必须是 vX.Y.Z"
+            exit 1
+          }
+          actual=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
+          if [ "$actual" != "$version" ]; then
+            echo "::error::标签版本 $version 与 APK 版本 $actual 不符"
+            exit 1
+          fi
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
       - name: 校验签名并重命名
         id: apk
@@ -88,7 +103,13 @@ jobs:
           EXPECTED_CERT_SHA256: f16ffbc3c2712b5ec877a09911a7ca40640c7c3e9a779fe0f96c623c11d5548c
         run: |
           set -euo pipefail
-          src=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::预期单个可安装的 release APK，实际找到 ${#apks[@]} 个"
+            exit 1
+          fi
+          src=${apks[0]}
           version=${GITHUB_REF_NAME#v}
           name="DSHA-$version-release.apk"
           cp "$src" "$name"
