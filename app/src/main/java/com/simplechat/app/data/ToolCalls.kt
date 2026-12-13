@@ -50,18 +50,14 @@ object ToolCalls {
         return runCatching {
             json.decodeFromString<List<ToolCallUi>>(raw)
         }.getOrDefault(emptyList()).map { call ->
-            /*
-             * 「等待批准」不能原样恢复。
-             *
-             * 那条调用当时卡在审批上，App 一关，批准通道就没了 —— 留着
-             * AWAITING 会渲染成一个永远转圈、点"允许"也没反应的卡片。
-             * 归成 FAILED 并写明原因，用户能看懂发生了什么。
-             */
-            if (call.status == ToolCallUi.Status.AWAITING) {
-                call.copy(
-                    status = ToolCallUi.Status.FAILED,
-                    output = call.output.ifBlank { "（等待审批时 App 关闭，这次调用没有执行）" },
-                )
+            // 真正冷启动时没有仍在工作的协程；恢复中的活跃会话另从内存取实时状态。
+            if (call.pending) {
+                val reason = when (call.status) {
+                    ToolCallUi.Status.AWAITING -> "（审批状态已失效，未收到执行结果，请先核对）"
+                    ToolCallUi.Status.PREPARING -> "（上次在准备调用时中断，未收到执行结果）"
+                    else -> "（执行时 App 关闭，结果未确认，请先核对）"
+                }
+                call.copy(status = ToolCallUi.Status.FAILED, output = call.output.ifBlank { reason })
             } else {
                 call
             }

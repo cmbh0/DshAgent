@@ -174,6 +174,42 @@ fun buildProcessFlow(
         if (chunk.isNotBlank()) steps += ProcessStep.Text(chunk, "text-${textCount++}")
     }
 
+    val timeline = calls.first().timeline
+    if (timeline != null) {
+        var nextThinking = 0
+        fun addThrough(last: Int) {
+            while (nextThinking <= last && nextThinking in timeline.thinkingOffsets.indices) {
+                addText(timeline.thinkingOffsets[nextThinking])
+                addThinking(nextThinking++)
+            }
+        }
+        // 按首片插入。只有轮次、文字及思考位置全相同，才合成一组连续调用。
+        var i = 0
+        while (i < calls.size) {
+            val first = calls[i]
+            addThrough(first.reasoningIndex)
+            addText(first.afterChars)
+            var end = i + 1
+            while (end < calls.size && calls[end].round == first.round &&
+                calls[end].afterChars == first.afterChars &&
+                calls[end].reasoningIndex == first.reasoningIndex
+            ) end++
+            steps += ProcessStep.Tools(calls.subList(i, end), "tools-${first.id}")
+            i = end
+        }
+        addThrough(timeline.thinkingOffsets.lastIndex)
+        addText(timeline.answerStart ?: content.length)
+        return ProcessFlow(
+            steps = steps,
+            answer = content.substring(cursor).trim('\n'),
+            answerStreaming = streaming && !reasoningStreaming && timeline.answerStart != null,
+            hasThinking = lastThinking >= 0,
+            thinkingStreaming = reasoningStreaming && lastThinking >= 0,
+            thinkingSeconds = thinkingSeconds,
+            stopped = stopped,
+        )
+    }
+
     val legacy = calls.any { it.round < 0 }
     val runs = ArrayList<MutableList<ToolCallUi>>()
     calls.forEach { call ->

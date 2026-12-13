@@ -147,9 +147,11 @@ class ChatApi(
                     request = inner,
                     extraHeaders = extraHeaders,
                 ).collect { event ->
-                    if (event is StreamEvent.Content || event is StreamEvent.Reasoning) emittedBody = true
+                    if (event is StreamEvent.Content || event is StreamEvent.Reasoning ||
+                        event is StreamEvent.ToolCall
+                    ) emittedBody = true
                     when {
-                        !stripped && event is StreamEvent.Error && event.code == 400 &&
+                        !emittedBody && !stripped && event is StreamEvent.Error && event.code == 400 &&
                             looksLikeUnknownField(event.message) -> {
                             stripped = true
                             run(inner.copy(thinking = null, reasoningEffort = null, userId = null, fast = null))

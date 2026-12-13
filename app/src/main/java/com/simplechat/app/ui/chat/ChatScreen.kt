@@ -1240,7 +1240,7 @@ fun ChatScreen(
     }
 
     CompositionLocalProvider(
-        LocalToolApproval provides { decision -> vm.resolveApproval(decision) },
+        LocalToolApproval provides { callId, decision -> vm.resolveApproval(callId, decision) },
     ) {
     Column(
         modifier = modifier

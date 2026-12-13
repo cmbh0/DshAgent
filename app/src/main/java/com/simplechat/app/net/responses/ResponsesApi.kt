@@ -5,6 +5,7 @@ import com.simplechat.app.net.hideProviderSecrets
 import com.simplechat.app.net.providerCall
 import com.simplechat.app.net.providerRequest
 import com.simplechat.app.net.ChatStreamLogTag
+import com.simplechat.app.net.cancelOnAbort
 import com.simplechat.app.net.StreamEvent
 import com.simplechat.app.net.StreamMaxAttempts
 import com.simplechat.app.net.StreamRetryDelayMs
@@ -43,8 +44,6 @@ class ResponsesApi(
     private val json: Json,
 ) {
 
-    private val parser = ResponsesStreamParser(json)
-
     fun stream(
         url: String,
         apiKey: String,
@@ -62,7 +61,7 @@ class ResponsesApi(
         while (true) {
             attempt++
             val call = client.providerCall(httpRequest, extraHeaders)
-            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+            val handle = call.cancelOnAbort(currentCoroutineContext()[Job])
             var retryHttp = false
             try {
                 call.execute().use { response ->
@@ -88,6 +87,8 @@ class ResponsesApi(
                         return@use
                     }
 
+                    // 参数与 item_id 映射只属于本次请求，不能由并发会话或下一轮共享。
+                    val parser = ResponsesStreamParser(json)
                     var done = false
                     var data = StringBuilder()
                     suspend fun dispatch() {
@@ -98,7 +99,10 @@ class ResponsesApi(
                         events.forEach { event ->
                             collector.emit(event)
                             emittedAny = true
-                            if (event is StreamEvent.Done) done = true
+                            if (event is StreamEvent.Done || event is StreamEvent.Error) {
+                                done = true
+                                return
+                            }
                         }
                     }
 
@@ -128,7 +132,7 @@ class ResponsesApi(
                         }
                     }
 
-                    if (!done) collector.emit(StreamEvent.Done)
+                    if (!done) parser.endOfInput().forEach { collector.emit(it) }
                 }
                 if (retryHttp) {
                     delay(StreamRetryDelayMs)
@@ -150,7 +154,7 @@ class ResponsesApi(
                 emit(StreamEvent.Error(e.networkText(), retryable = true))
                 return@flow
             } finally {
-                handle?.dispose()
+                handle.complete()
             }
         }
     }.flowOn(Dispatchers.IO)

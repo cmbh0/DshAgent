@@ -17,7 +17,12 @@ internal class SseLineParser(private val json: Json) {
 
     sealed interface Result {
         /** 解析出若干事件。 */
-        data class Events(val events: List<StreamEvent>) : Result
+        data class Events(
+            val events: List<StreamEvent>,
+            val finishReason: String? = null,
+            val malformed: Boolean = false,
+            val refused: Boolean = false,
+        ) : Result
 
         /** 收到 `[DONE]`，流正常结束。 */
         data object Done : Result
@@ -38,30 +43,31 @@ internal class SseLineParser(private val json: Json) {
         if (data.isEmpty()) return Result.Ignore
         if (data == DONE) return Result.Done
 
-        return Result.Events(decode(data))
+        return decode(data)
     }
 
-    /** 解析一段 JSON 负载。脏数据静默丢弃，绝不因为一行坏数据中断整条流。 */
-    private fun decode(data: String): List<StreamEvent> {
+    /** 普通文本仍忽略脏行；含工具的响应必须能识别丢片，不能猜测参数执行。 */
+    private fun decode(data: String): Result.Events {
         val element = runCatching { json.parseToJsonElement(data) }.getOrNull()
-        val obj = element as? JsonObject ?: return emptyList()
+        val obj = element as? JsonObject ?: return Result.Events(emptyList(), malformed = true)
 
         // 必须先判错误对象：ChatChunkDto 开了 ignoreUnknownKeys，
         // 会把 {"error":{...}} 成功解析成一个空 choices 的 chunk，
         // 从而让错误被静默吞掉。
-        extractErrorMessage(obj)?.let { return listOf(StreamEvent.Error(it)) }
+        extractErrorMessage(obj)?.let { return Result.Events(listOf(StreamEvent.Error(it))) }
 
         val chunk = runCatching {
             json.decodeFromJsonElement(ChatChunkDto.serializer(), obj)
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return Result.Events(emptyList(), malformed = true)
 
         val events = mutableListOf<StreamEvent>()
 
-        chunk.choices.firstOrNull()?.delta?.let { delta ->
+        val choice = chunk.choices.firstOrNull { it.index == 0 }
+        choice?.delta?.let { delta ->
             delta.reasoningContent
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { events += StreamEvent.Reasoning(it) }
-            delta.content
+            (delta.content?.takeIf { it.isNotEmpty() } ?: delta.refusal)
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { events += StreamEvent.Content(it) }
             /*
@@ -88,7 +94,11 @@ internal class SseLineParser(private val json: Json) {
             )
         }
 
-        return events
+        return Result.Events(
+            events,
+            finishReason = choice?.finishReason?.takeIf { it.isNotBlank() },
+            refused = !choice?.delta?.refusal.isNullOrEmpty(),
+        )
     }
 
     private fun extractErrorMessage(obj: JsonObject): String? =

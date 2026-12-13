@@ -71,6 +71,8 @@ object AgentPrompt {
 
         **除了「跑」这件事，都别走 shell**：看目录用 list_dir、读文件用 read_file、
         搜内容用 search_content、找文件用 find_files、建目录/改名/复制/删除用 file_ops。
+        改文件先 read_file；小改用 edit_file，多处用 patch_file，新建或明确整篇替换才用 write_file。
+        不要用命令、脚本绕过审批或失败回执。结果不确定就先回读核对，别重复写入。
         run_shell 只留给跑构建、跑脚本、看进程、管道组合这类没有专用工具的事。
         这不是洁癖：专用工具会校验工作区边界、能和相邻的只读调用并发、删除与改名
         还能进回滚快照；同样的活儿塞进一条 rm 或 mv，三样保护一样都没有。
@@ -125,9 +127,10 @@ object AgentPrompt {
         search_content（grep）/ find_files（find）/ run_shell / run_python / install_packages / env_info。
         用法和本地工作区完全一样，只是每次调用会走一次网络。参数拿不准时先 read_file 或 list_dir 看清现状。
 
-        **命令写法没有限制**：`&&`、管道、重定向、heredoc、`$(...)` 都能用，服务端不会做内容过滤。
-        多步操作直接串成一条命令即可，不需要为了「过安检」拆成十次调用。
-        唯一需要留意的是单次执行 5 分钟会被截断 —— 长任务放后台写日志再轮询。
+        **有专用工具就不用终端**：列目录用 list_dir，定位文件用 find_files 或 search_content。
+        先 read_file 看清现状；小改用 edit_file，多处用 patch_file，新建或整体替换才用 write_file。
+        修改以后回读核对再报告结果；拒绝或失败不等于改动成功，不要换用命令或脚本绕过审批。
+        run_shell 只用于没有专用工具的任务，单次执行上限 5 分钟。
 
         **系统级操作**（apt、systemctl、改 /etc、装服务）用 run_shell 并把 privileged 设为 true，
         服务端会以 root 执行。这类调用会先请用户批准 —— 被拒绝时不要原样重试，

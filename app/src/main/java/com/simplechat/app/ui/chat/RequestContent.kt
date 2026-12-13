@@ -143,7 +143,7 @@ internal fun outgoingAssistantText(message: UiMessage): String {
         val state = when (call.status) {
             ToolCallUi.Status.OK -> "成功"
             ToolCallUi.Status.FAILED -> "失败"
-            ToolCallUi.Status.RUNNING, ToolCallUi.Status.AWAITING -> "未完成"
+            ToolCallUi.Status.PREPARING, ToolCallUi.Status.RUNNING, ToolCallUi.Status.AWAITING -> "未完成"
         }
         val summary = call.summary.ifBlank { call.name }
         val output = call.output.trim().take(600)

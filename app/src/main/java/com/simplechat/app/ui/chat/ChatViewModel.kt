@@ -16,9 +16,7 @@ import com.simplechat.app.data.Attachment
 import com.simplechat.app.data.ChatRepository
 import com.simplechat.app.data.HistoryRetention
 import com.simplechat.app.ui.markdown.warmMarkdownCache
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import com.simplechat.app.data.Res
 import com.simplechat.app.data.SettingsStore
 import com.simplechat.app.data.StoredSettings
@@ -41,10 +39,9 @@ import com.simplechat.app.net.ModelCatalog
 import com.simplechat.app.net.ModelResolver
 import com.simplechat.app.agent.AgentEvent
 import com.simplechat.app.agent.ApprovalDecision
-import com.simplechat.app.agent.ApprovalGate
+import com.simplechat.app.agent.ApprovalInbox
 import com.simplechat.app.agent.ApprovalMode
 import com.simplechat.app.agent.ApprovalPolicy
-import com.simplechat.app.agent.ApprovalRequest
 import com.simplechat.app.agent.AgentRunner
 import com.simplechat.app.agent.AgentPrompt
 import com.simplechat.app.agent.BuiltinTools
@@ -66,7 +63,6 @@ import com.simplechat.app.skill.BuiltinSkills
 import com.simplechat.app.mcp.McpStore
 import com.simplechat.app.skill.SkillStore
 import com.simplechat.app.net.ToolSpecDto
-import kotlin.coroutines.resume
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import com.simplechat.app.net.ModelInfo
@@ -101,7 +97,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 其他关键点：
  * - **节流合并**：token 先进缓冲区，由独立 flusher 每 [STREAM_THROTTLE_MS] 合并提交一次
  *   （≈ 一帧一次，对齐官方 demo 的 rAF 节拍），避免每个 token 都触发列表重组（§8）。
- * - **不发送 `reasoning_content`**：本期不带 `tools`，官方明确无需回传（§11.1）。
+ * - 普通对话不回传思考；DeepSeek 工具续问只在 AgentRunner 内关联当前请求的思考。
  */
 /** 换会话时后台预热的尾部消息条数：贴底打开先看到的就是这几条。 */
 private const val WarmTailMessages = 10
@@ -496,41 +492,22 @@ class ChatViewModel(
     var approvalMode by mutableStateOf(ApprovalMode.NORMAL)
         private set
 
-    /** 正在等用户点头的那一次调用。null = 没有待批。 */
-    var pendingApproval by mutableStateOf<ApprovalRequest?>(null)
-        private set
+    private val approvalGate = ApprovalInbox()
 
-    /**
-     * 挂起点。同一时刻最多一个 —— 审批只发生在串行执行的路径上
-     * （只读调用会并发，但它们本来就不需要批准）。
-     */
-    private var approvalContinuation: CancellableContinuation<ApprovalDecision>? = null
-
-    /**
-     * 审批门：把请求挂到界面上，等用户点完再放行。
-     *
-     * 用 `suspendCancellableCoroutine` 而不是 `CompletableDeferred`：用户中途点"停止"时
-     * `streamJob` 被取消，这里会同步把 `pendingApproval` 清掉 —— 否则一张
-     * "是否允许"的卡片会永远挂在一条已经结束的回复底下，点了也没人接。
-     */
-    private val approvalGate = ApprovalGate { request ->
-        suspendCancellableCoroutine { continuation ->
-            pendingApproval = request
-            approvalContinuation = continuation
-            continuation.invokeOnCancellation {
-                pendingApproval = null
-                approvalContinuation = null
-            }
-        }
+    /** 同一 ViewModel 可同时有后台会话；点某张卡只能批准它自己。 */
+    fun resolveApproval(callId: String, decision: ApprovalDecision) {
+        approvalGate.resolve(callId, decision)
     }
 
-    /** 用户点了「允许 / 总是允许 / 拒绝」。 */
-    fun resolveApproval(decision: ApprovalDecision) {
-        val continuation = approvalContinuation ?: return
-        approvalContinuation = null
-        pendingApproval = null
-        continuation.resume(decision)
-    }
+    /** 重新打开后台会话时，恢复的必须是当前仍能响应审批的那张卡。 */
+    private val liveAgentStreams = mutableMapOf<String, AgentStreamState>()
+
+    private fun UiMessage.withAgentState(state: AgentStreamState) = copy(
+        content = state.content.toString(),
+        reasoning = state.reasoning.toString().ifEmpty { null },
+        reasoningDone = !state.thinking,
+        toolCalls = state.calls,
+    )
 
     /**
      * 跨层请求：抽屉里点「工具审批」「对话设置」时，目标控件在对话页里。
@@ -948,8 +925,15 @@ class ChatViewModel(
              * 用户在这个窗口里发消息基本不可能；真发生了也只会体现在画面上，
              * 数据是写进新会话的，下一次 reloadPath 就对齐了。
              */
+            // 读取数据库期间后台任务可能刚好结束，不能把终态替换成旧的等待快照。
+            val latest = if (resumeJob != null && !resumeJob.isActive && loaded.any { it.streaming }) {
+                repository.loadActivePath(id)
+            } else loaded
+            if (generation != switchGeneration) return@launch
             messages.clear()
-            messages.addAll(loaded)
+            messages.addAll(latest.map { message ->
+                liveAgentStreams[message.id]?.let { message.withAgentState(it) } ?: message
+            })
 
             compaction = loadedCompaction
             if (conversation != null) {
@@ -974,7 +958,7 @@ class ChatViewModel(
              * 不这么做的话，界面上它既不转圈也不更新（内容只在 checkpoint 时
              * 落库），用户看到的就是"切回来之后这条回复不动 / 空白"。
              */
-            if (resumeJob != null && generation == switchGeneration) {
+            if (resumeJob?.isActive == true && generation == switchGeneration) {
                 backgroundRuns.remove(id)
                 streamJob = resumeJob
                 streamConversationId = id
@@ -984,7 +968,7 @@ class ChatViewModel(
             }
             switching = false
             // 切到一条没在跑的会话：它排着队的消息现在可以发了
-            if (resumeJob == null && generation == switchGeneration) drainQueue(id)
+            if (resumeJob?.isActive != true && generation == switchGeneration) drainQueue(id)
         }
     }
 
@@ -1838,18 +1822,7 @@ class ChatViewModel(
                     status = MessageStatus.STOPPED,
                     // 思考已结束：标题不再走"正在思考"的流光
                     reasoningDone = true,
-                    toolCalls = it.toolCalls.map { call ->
-                        if (call.status == ToolCallUi.Status.RUNNING ||
-                            call.status == ToolCallUi.Status.AWAITING
-                        ) {
-                            call.copy(
-                                status = ToolCallUi.Status.FAILED,
-                                output = Res.get(R.string.tool_cancelled),
-                            )
-                        } else {
-                            call
-                        }
-                    },
+                    toolCalls = it.toolCalls.settlePending(Res.get(R.string.tool_cancelled)),
                 )
             }
         }
@@ -2894,36 +2867,14 @@ class ChatViewModel(
             val startedAt = System.currentTimeMillis()
             var firstTokenAt: Long? = null
             var contentChars = 0
-            var calls: List<ToolCallUi> = emptyList()
             var lastFlush = 0L
             var failure: String? = null
-
-            val content = StringBuilder()
-            val reasoning = StringBuilder()
-
-            /**
-             * 此刻模型是不是正在"想"。
-             *
-             * 不能再用 `正文非空` 判断思考是否结束：Agent 是多轮的，第 2、3 轮
-             * 会**在已有正文之后**重新思考。旧判据会把这些新思考钉死在
-             * 「已完成」状态 —— 思考栏收起不动，用户以为它卡住了。
-             */
-            var thinkingNow = false
-
-            /*
-             * 工具卡与思考的**真实顺序**坐标（见 `ToolCallUi.round` / `roundStartChars`）。
-             *
-             * Agent 的一轮是「思考 → 说话 → 动手」，下一轮又从「思考」开始。
-             * 只靠正文偏移排不出这个顺序：第二轮开始时正文可能还是空的（偏移 0），
-             * 与第一轮开头撞在一起。所以另外记「第几轮」与「本轮开始时正文多长」，
-             * 渲染侧才能把每段思考放回它那一轮的前面。
-             */
-            var currentRound = 0
-            var roundStartChars = 0
-            /** 已经开始的思维链段数（每轮最多一段）。 */
-            var reasoningSegments = 0
-            /** 本轮是否已经开始写思维链。 */
-            var reasoningSegmentOpen = false
+            val state = AgentStreamState { name, args ->
+                imageAspectOf(name, args, imageApi?.model, imageApi?.size)
+            }
+            liveAgentStreams[replyId] = state
+            val content = state.content
+            val reasoning = state.reasoning
 
             /**
              * 真实的思考时长（毫秒）。
@@ -2945,16 +2896,18 @@ class ChatViewModel(
                 val now = System.currentTimeMillis()
                 if (!force && now - lastFlush < STREAM_THROTTLE_MS) return
                 lastFlush = now
-                val text = content.toString()
-                val think = reasoning.toString()
-                patch(replyId) {
-                    it.copy(
-                        content = text,
-                        reasoning = think.ifEmpty { null },
-                        reasoningDone = !thinkingNow,
-                        toolCalls = calls,
-                    )
-                }
+                patch(replyId) { it.withAgentState(state) }
+            }
+
+            // 在审批和执行结果处落盘。按事件顺序等待，不能让旧 checkpoint 覆盖终态。
+            suspend fun checkpointTools() {
+                runCatching {
+                    repository.checkpoint(replyId, content.toString(), reasoning.toString().ifEmpty { null })
+                    val encoded = withContext(Dispatchers.Default) {
+                        com.simplechat.app.data.ToolCalls.encode(state.calls)
+                    }
+                    if (encoded != null) repository.checkpointTools(replyId, encoded)
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
 
             /*
@@ -2967,6 +2920,7 @@ class ChatViewModel(
             try {
             val selection = WorkspaceSelection.capture(conversationId)
             val history = runCatching { agentHistory(mentions, selection) }.getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
                 failure = it.message ?: "组装请求失败"
                 emptyList()
             }
@@ -3058,173 +3012,42 @@ class ChatViewModel(
                         ApiStyle.OPENAI
                     },
                 ).collect { event ->
+                    state.accept(event)
+                    if (state.thinking) {
+                        if (thinkingStartedAt == null) thinkingStartedAt = System.currentTimeMillis()
+                    } else {
+                        closeThinking()
+                    }
                     when (event) {
                         is AgentEvent.Content -> {
                             if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
-                            if (thinkingNow) closeThinking()
-                            thinkingNow = false
-                            content.append(event.text)
                             contentChars += event.text.length
-                            flush()
                         }
-
-                        is AgentEvent.Reasoning -> {
-                            thinkingNow = true
-                            if (thinkingStartedAt == null) {
-                                thinkingStartedAt = System.currentTimeMillis()
-                            }
-                            /*
-                             * 每轮思维链各占一段，段与段之间插 `ReasoningSeparator`。
-                             *
-                             * **不在 `RoundStart` 里预先插**：很多轮模型根本不想（直接说话
-                             * 或直接调工具），预先插就会留下空段，段号与轮次越错越远 ——
-                             * 后面那轮的思考会被挂到更早的工具卡下面。
-                             */
-                            if (!reasoningSegmentOpen) {
-                                if (reasoning.isNotEmpty()) reasoning.append(ReasoningSeparator)
-                                reasoningSegmentOpen = true
-                                reasoningSegments++
-                            }
-                            reasoning.append(event.text)
-                            flush()
-                        }
-
-                        /*
-                         * 新一轮开始：给上一轮收个尾。
-                         *
-                         * 不加这一步，第二轮的正文会直接接在第一轮末尾 ——
-                         * 「我先看看文件」+「看完了，结论是…」读起来是一句话。
-                         * 补一个空行是最轻的处理：既断开段落，又不插任何可见分隔符。
-                         * 已经以换行结尾的（大多数情况）就不重复补。
-                         */
-                        is AgentEvent.RoundStart -> {
-                            if (content.isNotEmpty() && !content.endsWith("\n")) content.append("\n\n")
-                            /*
-                             * 新一轮的坐标。
-                             *
-                             * `roundStartChars` 必须在这一刻取：再晚一点正文就开始长了，
-                             * 早一点又还没补上一轮结尾的换行 —— 两个都会让本轮的思考
-                             * 落到上一段正文的中间。
-                             */
-                            closeThinking()
-                            currentRound = event.index - 1
-                            roundStartChars = content.length
-                            reasoningSegmentOpen = false
-                            thinkingNow = false
-                        }
-
                         is AgentEvent.ToolStarted -> {
-                            /*
-                             * 工具开始 = 这一轮思考已经结束。
-                             *
-                             * `thinkingNow` 原先只在收到正文时归位，于是模型
-                             * "先想、再调工具"的那种回合里，工具卡片已经在跑，
-                             * 思考栏还挂着「正在思考」的尾巴。
-                             */
-                            closeThinking()
-                            thinkingNow = false
-                            /*
-                             * 悬停条只在**动屏幕**时挂上，不是所有工具都挂。
-                             *
-                             * 读文件、跑命令这些在 App 里就能看到进度；而一旦它去点
-                             * 别人的界面，用户就彻底失明了 —— 那才是这条胶囊存在的理由。
-                             */
                             if (ScreenAutomation.isScreenTool(event.call.name)) {
                                 ScreenAutomation.beginRound()
                             }
-                            com.simplechat.app.util.AppLog.i(
-                                "Tool",
-                                "开始 ${event.call.name} ${event.call.argumentsJson.take(300)}",
-                            )
-                            calls = calls + ToolCallUi(
-                                id = event.call.id,
-                                name = event.call.name,
-                                summary = toolSummary(event.call.name, event.call.argumentsJson),
-                                status = ToolCallUi.Status.RUNNING,
-                                // 风险等级由审批事件补上：它在 invoke() 里才算得出来
-                                // （同一个工具会因参数升降档，比如 run_shell 的 privileged）
-                                argsJson = event.call.argumentsJson,
-                                // 占位框按"这次真正会请求的比例"画，见 imageAspectOf
-                                aspectRatio = imageAspectOf(
-                                    name = event.call.name,
-                                    argsJson = event.call.argumentsJson,
-                                    model = imageApi?.model,
-                                    fallbackSize = imageApi?.size,
-                                ),
-                                // 记在这一刻的正文长度上，渲染时据此把卡片插回原位
-                                afterChars = content.length,
-                                round = currentRound,
-                                roundStartChars = roundStartChars,
-                                // -1 = 本轮没有思考；不能用"下一段的序号"，那会和后面的段撞车
-                                reasoningIndex = if (reasoningSegmentOpen) {
-                                    reasoningSegments - 1
-                                } else {
-                                    -1
-                                },
-                            )
-                            // 工具是"事件"，必须立刻显示，不能等节流
-                            flush(force = true)
+                            com.simplechat.app.util.AppLog.i("Tool", "开始 ${event.call.name}")
                         }
-
-                        /*
-                         * 等待用户批准：卡片原地变成"等确认"。
-                         *
-                         * 不弹独立对话框 —— 需要看参数才知道该不该点，而参数正在那张卡片里。
-                         */
-                        is AgentEvent.ApprovalPending -> {
-                            calls = calls.map { call ->
-                                if (call.id != event.callId) {
-                                    call
-                                } else {
-                                    call.copy(
-                                        status = ToolCallUi.Status.AWAITING,
-                                        risk = event.request.risk,
-                                    )
-                                }
-                            }
-                            flush(force = true)
-                        }
-
-                        is AgentEvent.ApprovalCleared -> {
-                            calls = calls.map { call ->
-                                if (call.id == event.callId && call.status == ToolCallUi.Status.AWAITING) {
-                                    call.copy(status = ToolCallUi.Status.RUNNING)
-                                } else {
-                                    call
-                                }
-                            }
-                            flush(force = true)
-                        }
-
-                        is AgentEvent.ToolFinished -> {
-                            calls = calls.map { call ->
-                                if (call.id != event.callId) {
-                                    call
-                                } else {
-                                    call.copy(
-                                        status = if (event.ok) ToolCallUi.Status.OK else ToolCallUi.Status.FAILED,
-                                        output = event.output,
-                                        elapsedMs = event.elapsedMs,
-                                        diff = event.diff,
-                                        images = event.files,
-                                        artifacts = event.artifacts,
-                                    )
-                                }
-                            }
-                            flush(force = true)
-                        }
-
                         is AgentEvent.Retrying -> {
-                            retryHint = Res.get(R.string.stream_retrying, event.attempt, event.max)
+                            if (streamJob === coroutineContext[Job]) {
+                                retryHint = Res.get(R.string.stream_retrying, event.attempt, event.max)
+                            }
                         }
-
                         is AgentEvent.Failed -> {
                             failure = event.message
                             com.simplechat.app.util.AppLog.e("Agent", "本轮失败：${event.message}")
                         }
-
                         else -> Unit
                     }
+                    if (event !is AgentEvent.Retrying && streamJob === coroutineContext[Job]) {
+                        retryHint = null
+                    }
+                    // 文本按帧限流，卡片和审批状态必须立即呈现。
+                    flush(force = event !is AgentEvent.Content && event !is AgentEvent.Reasoning)
+                    if (event is AgentEvent.ApprovalPending || event is AgentEvent.ToolFinished ||
+                        (event is AgentEvent.ToolStarted && event.call.name in setOf("write_file", "edit_file", "patch_file"))
+                    ) checkpointTools()
                 }
             }
 
@@ -3246,7 +3069,7 @@ class ChatViewModel(
                 it.copy(
                     status = status,
                     errorMessage = failure,
-                    toolCalls = calls,
+                    toolCalls = state.calls,
                     ttftMs = ttft,
                     tps = tps,
                     reasoningSeconds = thinkingMs?.let { ms -> thinkingSeconds(ms) },
@@ -3274,7 +3097,7 @@ class ChatViewModel(
                          * 只剩正文 —— "它读了哪个文件、跑了哪条命令"全没了。
                          * 过程也是这段对话的一部分，尤其 Agent 模式。
                          */
-                        toolCalls = calls,
+                        toolCalls = state.calls,
                     )
                     repository.touchConversation(conversationId)
                 }
@@ -3287,34 +3110,19 @@ class ChatViewModel(
              * 可能已经被新会话占用 —— 无脑置 false 会把新会话的转圈按灭。
              */
             // 同上（见 [streamEpoch]）：流状态只由当前轮回写，转圈按轮次号摘自己那一格
-            if (epoch == streamEpoch) {
+            if (streamJob === coroutineContext[Job] || (epoch == streamEpoch && streamConversationId == conversationId)) {
                 isStreaming = false
                 streamJob = null
                 streamConversationId = null
                 retryHint = null
                 ScreenAutomation.endRound()
             }
-            ActiveRuns.finish(conversationId, epoch)
-            if (backgroundRuns[conversationId] === coroutineContext[Job]) {
-                backgroundRuns.remove(conversationId)
-            }
             // Agent 这一轮收尾后，同样把排队消息接着发出去
             if (currentConversationId == conversationId && !switching) drainQueue(conversationId)
 
             if (status == MessageStatus.DONE) maybeGenerateTitle(conversationId)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                val settled = calls.map { call ->
-                    if (call.status == ToolCallUi.Status.RUNNING ||
-                        call.status == ToolCallUi.Status.AWAITING
-                    ) {
-                        call.copy(
-                            status = ToolCallUi.Status.FAILED,
-                            output = Res.get(R.string.tool_cancelled),
-                        )
-                    } else {
-                        call
-                    }
-                }
+                val settled = state.calls.settlePending(Res.get(R.string.tool_cancelled))
                 withContext(NonCancellable) {
                     /*
                      * 用户按下停止时，思考计时也要收口。
@@ -3357,6 +3165,12 @@ class ChatViewModel(
                     }
                 }
                 throw cancelled
+            } finally {
+                liveAgentStreams.remove(replyId, state)
+                ActiveRuns.finish(conversationId, epoch)
+                if (backgroundRuns[conversationId] === coroutineContext[Job]) {
+                    backgroundRuns.remove(conversationId)
+                }
             }
         }
     }

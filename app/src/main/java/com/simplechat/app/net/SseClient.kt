@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.OkHttpClient
 
 /**
@@ -18,7 +19,7 @@ import okhttp3.OkHttpClient
  *
  * 设计要点：
  * - **不用 Retrofit**：直接 OkHttp + 手写行解析，少一层抽象、少一份反射。
- * - **取消瞬时生效**：在协程 Job 上挂 `invokeOnCompletion { call.cancel() }`，
+ * - **取消瞬时生效**：通过子 Job 在取消时关闭连接（见 [cancelOnAbort]），
  *   取消时立刻断开 socket，阻塞中的 `readUtf8Line()` 会抛 IOException 而退出。
  *   这是「点停止立刻停」的关键（见设计文档 §5.5）。
  * - **解析逻辑外置**：行解析在 [SseLineParser] 里，纯函数、可单测。
@@ -55,7 +56,7 @@ class SseClient(
         while (true) {
             attempt++
             val call = client.providerCall(httpRequest, extraHeaders)
-            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+            val handle = call.cancelOnAbort(currentCoroutineContext()[Job])
             try {
                 call.execute().use { response ->
                     val source = response.body?.source()
@@ -75,27 +76,19 @@ class SseClient(
                         return@use
                     }
 
-                    var finished = false
-                    while (!finished) {
+                    val state = ChatStreamState()
+                    while (true) {
                         currentCoroutineContext().ensureActive()
-
-                        val line = source.readUtf8Line()
-                        if (line == null) {
-                            finished = true
-                        } else {
-                            when (val result = parser.parse(line)) {
-                                is SseLineParser.Result.Events -> result.events.forEach {
-                                    emit(it)
-                                    emittedAny = true
-                                }
-
-                                SseLineParser.Result.Done -> finished = true
-                                SseLineParser.Result.Ignore -> Unit
-                            }
+                        val line = source.readUtf8Line() ?: break
+                        val result = parser.parse(line)
+                        if (result is SseLineParser.Result.Ignore) continue
+                        for (event in state.accept(result)) {
+                            emit(event)
+                            emittedAny = true
+                            if (event is StreamEvent.Error || event is StreamEvent.Done) return@use
                         }
                     }
-
-                    emit(StreamEvent.Done)
+                    state.endOfInput().forEach { emit(it) }
                     emittedAny = true
                 }
                 return@flow
@@ -113,7 +106,7 @@ class SseClient(
                 emit(StreamEvent.Error(e.networkText(), retryable = true))
                 return@flow
             } finally {
-                handle?.dispose()
+                handle.complete()
             }
         }
     }.flowOn(Dispatchers.IO)
@@ -128,3 +121,11 @@ internal const val StreamMaxAttempts = 2
 
 /** 断流重试前的等待：给上游一点恢复时间，又不至于让用户觉得卡住。 */
 internal const val StreamRetryDelayMs = 600L
+
+/**
+ * 阻塞读所在的 Job 要等 readUtf8Line 返回后才完成，直接在它的完成回调里
+ * 关闭 socket 会互相等待。空子 Job 则在父任务取消时立即完成；正常关闭不取消请求。
+ */
+internal fun Call.cancelOnAbort(parent: Job?) = Job(parent).also { child ->
+    child.invokeOnCompletion { cause -> if (cause != null) this.cancel() }
+}

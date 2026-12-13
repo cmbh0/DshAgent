@@ -1,74 +1,75 @@
 package com.simplechat.app.agent
 
+import com.simplechat.app.net.FunctionCallDto
 import com.simplechat.app.net.StreamEvent
 import com.simplechat.app.net.ToolCallDto
-import com.simplechat.app.net.FunctionCallDto
 
-/** 一个已经拼装完整的工具调用。 */
+/** [id] 只用于协议；[localId] 在第一片到达时就固定，用于界面、审批和快照。 */
 data class AgentToolCall(
     val id: String,
     val name: String,
     val argumentsJson: String,
+    val localId: String = id,
 )
 
 /**
- * 把流式分片拼成完整调用。
- *
- * 协议规定：同一轮里模型可以并行发多个调用（`index` 区分），每个调用的
- * `arguments` 是 **JSON 字符串的分片**，可能断在任意位置 —— 包括断在
- * `{"pa` 这种半个 key 上。所以只能按 index 累积原始字符串，等流结束再解析。
- *
- * 另一个坑：`id` 只在第一个分片出现，后续分片是 null。拼的时候要"有就覆盖、
- * 没有就保留"，不能用 null 去冲掉已有的值。
+ * 每轮一个累加器。index 是本轮内的槽位，不能用名字或参数去重（两个同名调用
+ * 可能都要执行），也不能依赖有时到最后一片才出现的 call_id 排版。
  */
-class ToolCallAccumulator {
+class ToolCallAccumulator(
+    private val runId: String = "",
+    private val round: Int = 0,
+) {
+    private class Slot {
+        var id: String? = null
+        var name: String? = null
+        val arguments = StringBuilder()
+    }
 
-    private val ids = mutableMapOf<Int, String>()
-    private val names = mutableMapOf<Int, String>()
-    private val args = mutableMapOf<Int, StringBuilder>()
+    private val slots = sortedMapOf<Int, Slot>()
+    val isEmpty: Boolean get() = slots.isEmpty()
 
-    val isEmpty: Boolean get() = names.isEmpty()
+    fun localId(index: Int): String = "${runId}_${round}_$index"
 
-    fun accept(event: StreamEvent.ToolCall) {
-        event.id?.let { ids[event.index] = it }
-        event.name?.let { names[event.index] = it }
-        event.arguments?.let { piece ->
-            args.getOrPut(event.index) { StringBuilder() }.append(piece)
+    /** 只在第一次占位或名字到达时通知界面，不复制、解析未拼完的参数。 */
+    fun accept(event: StreamEvent.ToolCall): Boolean {
+        val first = event.index !in slots
+        val slot = slots.getOrPut(event.index) { Slot() }
+        val previousName = slot.name
+        event.id?.takeIf { it.isNotBlank() }?.let { id ->
+            require(slot.id == null || slot.id == id) { "工具调用 ID 冲突，本批没有执行。" }
+            slot.id = id
+        }
+        event.name?.takeIf { it.isNotBlank() }?.let { name ->
+            require(slot.name == null || slot.name == name) { "工具名称冲突，本批没有执行。" }
+            slot.name = name
+        }
+        event.arguments?.let { slot.arguments.append(it) }
+        return first || slot.name != previousName
+    }
+
+    fun accept(call: ToolCallDto) {
+        accept(StreamEvent.ToolCall(call.index, call.id, call.function?.name, call.function?.arguments))
+    }
+
+    /** 在任何副作用前检查整批标识，绝不把一个回执关联到两份参数。 */
+    fun build(): List<AgentToolCall> {
+        val seen = hashSetOf<String>()
+        return slots.map { (index, slot) ->
+            val name = requireNotNull(slot.name) { "工具调用缺少名称，本批没有执行。" }
+            val id = slot.id ?: if (round == 0) "call_$index" else "call_${round}_$index"
+            require(seen.add(id)) { "工具调用 ID 重复，本批没有执行。" }
+            AgentToolCall(
+                id = id,
+                name = name,
+                argumentsJson = slot.arguments.toString().trim().ifBlank { "{}" },
+                localId = localId(index),
+            )
         }
     }
 
-    /** 也接受非流式形态（整条 ToolCallDto），便于统一处理。 */
-    fun accept(call: ToolCallDto) {
-        accept(
-            StreamEvent.ToolCall(
-                index = call.index,
-                id = call.id,
-                name = call.function?.name,
-                arguments = call.function?.arguments,
-            ),
-        )
-    }
-
-    /**
-     * 产出最终调用列表。
-     *
-     * - 没有名字的分片一律丢弃（属于解析残渣）
-     * - 没有 id 的补一个本地 id：某些网关省掉 id，但回传 `tool_call_id` 时
-     *   又要求非空，两处都得照顾
-     * - `arguments` 为空时给 `{}`，让工具走"缺参数"分支，而不是让 JSON 解析炸掉
-     */
-    fun build(): List<AgentToolCall> = names.keys.sorted().mapNotNull { index ->
-        val name = names[index] ?: return@mapNotNull null
-        val raw = args[index]?.toString()?.trim()
-        AgentToolCall(
-            id = ids[index]?.takeIf { it.isNotBlank() } ?: "call_$index",
-            name = name,
-            argumentsJson = if (raw.isNullOrBlank()) "{}" else raw,
-        )
-    }
-
-    /** 回传给模型的助手消息里要原样带上，不能丢。 */
-    fun toDto(): List<ToolCallDto> = build().mapIndexed { i, call ->
+    /** 直接复用即将执行的那一份完整调用，避免重新拼装。 */
+    fun toDto(calls: List<AgentToolCall> = build()): List<ToolCallDto> = calls.mapIndexed { i, call ->
         ToolCallDto(
             index = i,
             id = call.id,

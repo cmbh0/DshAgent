@@ -1212,6 +1212,17 @@
     <string name="screen_pipeline_vision">截图识别</string>
     <string name="screen_pipeline_vision_hint">看屏幕截图并按坐标点。给游戏、自绘界面用 —— 那些界面没有可读的控件。截图只在内存里，不落盘。</string>
     <string name="screen_pipeline_hint">选定之后，AI 只会拿到这一种方式的工具 —— 它不会（也没有能力）临时切到另一种。截图识别会在每一次观察时把当前画面发给模型，分辨率与坐标换算一并给出；适合 UE / Unity 这类没有布局的场景。</string>
+    <string name="tool_generic">工具调用</string>
+    <string name="tool_patch_file">批量修改文件</string>
+    <string name="tool_find_files">查找文件</string>
+    <string name="tool_search_content">搜索内容</string>
+    <string name="tool_receiving">接收参数中</string>
+    <string name="tool_queued">等待执行</string>
+    <string name="tool_not_started">尚未执行</string>
+    <string name="tool_executing">执行中</string>
+    <string name="tool_success">成功</string>
+    <string name="tool_failure">失败</string>
+    <string name="tool_failed_count">%2$d 步中 %1$d 步失败</string>
     <string name="tool_run_steps">%1$d 步</string>
     <string name="tool_run_parallel">%1$d 项并行</string>
     <string name="tool_run_expand">展开这 %1$d 次调用的细节</string>

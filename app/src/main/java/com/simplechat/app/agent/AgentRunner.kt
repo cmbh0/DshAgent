@@ -9,14 +9,22 @@ import com.simplechat.app.net.OutMessageDto
 import com.simplechat.app.net.ProviderKind
 import com.simplechat.app.net.StreamEvent
 import com.simplechat.app.net.ToolSpecDto
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Agent 运行时事件。UI 只依赖这一层，不认识工具与协议。 */
 sealed interface AgentEvent {
@@ -27,20 +35,17 @@ sealed interface AgentEvent {
     /** 本轮正文增量。 */
     data class Content(val text: String) : AgentEvent
 
-    /** 开始执行一个工具。 */
+    /** 第一个分片即占位；名称可以稍后才到。此时没有参数，更没有动手。 */
+    data class ToolPreparing(val callId: String, val name: String?) : AgentEvent
+
+    /** 本轮已完整接收，可展示完整参数；仍须校验和审批。 */
+    data class ToolReady(val call: AgentToolCall) : AgentEvent
+
+    /** 通过校验和必要的审批，开始实际执行。 */
     data class ToolStarted(val call: AgentToolCall) : AgentEvent
 
-    /**
-     * 这次调用要用户点头才能继续。
-     *
-     * 与 [ToolStarted] 分开：卡片先出现（"它要做什么"），再变成等待态
-     * （"要不要让它做"）。合成一个事件的话，界面只能二选一 ——
-     * 要么看不到参数就弹窗，要么等批完才出现卡片。
-     */
+    /** 仅对这张卡片请求审批。拒绝直接进入 ToolFinished，不闪回运行中。 */
     data class ApprovalPending(val callId: String, val request: ApprovalRequest) : AgentEvent
-
-    /** 审批结束（允许或拒绝都已记在随后的 [ToolFinished] 里）。 */
-    data class ApprovalCleared(val callId: String) : AgentEvent
 
     /** 工具执行完毕。[ok] 为 false 时 [output] 是失败原因。 */
     data class ToolFinished(
@@ -95,17 +100,11 @@ class AgentRunner(
      * 想让工具放手跑，必须由调用方明确传 YOLO —— 这条默认值是整条链路的地基。
      */
     private val policy: ApprovalPolicy = ApprovalPolicy(),
-    /**
-     * 审批门。为 null 时按策略直接放行（无界面场景 / 单元测试）。
-     *
-     * 注意：null 不等于"什么都允许"—— 策略仍会先算一遍，只是没人可问，
-     * 于是按 [ApprovalMode.YOLO] 的语义执行。这是刻意的降级，不是漏洞：
-     * 没有界面就没有人可以批准，拒绝一切会让工具彻底不可用。
-     */
+    /** 没有审批入口时，不执行策略要求审批的调用。 */
     private val gate: ApprovalGate? = null,
 ) {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = Json
 
     /**
      * 哪些写工具会被文件快照接管。
@@ -172,7 +171,7 @@ class AgentRunner(
          * 仍只用于普通对话，不在这条工具循环里混用。
          */
         apiStyle: ApiStyle = ApiStyle.OPENAI,
-    ): Flow<AgentEvent> = callbackFlow {
+    ): Flow<AgentEvent> = channelFlow {
         val specs = tools.map { it.toSpec() }
         val messages = history.toMutableList()
 
@@ -185,22 +184,22 @@ class AgentRunner(
         var active = policy
 
         var emptyRounds = 0
-        /** 思考阶段里被丢弃的工具调用数。 */
-        var droppedThinkingCalls = 0
+        // 不把服务端 id 当成本地身份：中转站可能每轮都从 call_0 开始。
+        val runId = UUID.randomUUID().toString()
+        val echoReasoning = apiStyle == ApiStyle.OPENAI &&
+            (provider == ProviderKind.DEEPSEEK || baseUrl.toHttpUrlOrNull()?.host == "api.deepseek.com")
         /** 相同（工具名 + 参数）的失败次数，用来在第二次失败时给一句"别再试了"。 */
         val failCounts = HashMap<String, Int>()
 
         try {
             for (round in 1..maxRounds) {
                 selection.checkCurrent()
-                trySend(AgentEvent.RoundStart(round))
-                val accumulator = ToolCallAccumulator()
+                send(AgentEvent.RoundStart(round))
+                val accumulator = ToolCallAccumulator(runId, round)
                 val text = StringBuilder()
-                var reasoningChars = 0
+                val reasoning = StringBuilder()
                 var failed: String? = null
-                /** 是否出现过"调用之后还有思考"—— 见下面那段作废规则。 */
-                var reasoningAfterCall = false
-                var sawCallDelta = false
+                var done = false
 
                 val stream = if (apiStyle == ApiStyle.RESPONSES) {
                     chatApi.streamResponses(
@@ -234,81 +233,37 @@ class AgentRunner(
                     )
                 }
                 stream.collect { event ->
+                    if (failed != null || done) return@collect
                     when (event) {
                         is StreamEvent.Content -> {
                             text.append(event.text)
-                            trySend(AgentEvent.Content(event.text))
+                            send(AgentEvent.Content(event.text))
                         }
                         is StreamEvent.Reasoning -> {
-                            reasoningChars += event.text.length
-                            if (sawCallDelta) reasoningAfterCall = true
-                            trySend(AgentEvent.Reasoning(event.text))
+                            reasoning.append(event.text)
+                            send(AgentEvent.Reasoning(event.text))
                         }
                         is StreamEvent.ToolCall -> {
-                            sawCallDelta = true
-                            accumulator.accept(event)
+                            if (accumulator.accept(event)) {
+                                send(AgentEvent.ToolPreparing(accumulator.localId(event.index), event.name))
+                            }
                         }
+                        StreamEvent.Done -> done = true
                         is StreamEvent.Error -> failed = event.message
-                        is StreamEvent.Retrying -> trySend(
+                        is StreamEvent.Retrying -> send(
                             AgentEvent.Retrying(event.attempt, event.max),
                         )
                         else -> Unit
                     }
                 }
 
+                // 思考、正文和参数可以合法交错。只信协议结束标记，不靠相邻事件猜测。
                 failed?.let {
-                    trySend(AgentEvent.Failed(it))
-                    close()
-                    return@callbackFlow
+                    send(AgentEvent.Failed(it))
+                    return@channelFlow
                 }
-
-                /*
-                 * 思考还没结束就发出来的工具调用：**作废一次，并且明说**。
-                 *
-                 * 有的模型会在 `reasoning_content` 还没写完时就把 tool_calls 吐出来，那一批
-                 * 往往是它还没想定的动作。判据是**顺序**：收到工具调用增量之后又来了
-                 * 思考增量，说明这段调用夹在思考中间。
-                 *
-                 * 这条规则早先的写法有两个洞，合起来就是「AI 说改了、文件没变」：
-                 *
-                 * 1. 作废之后**什么都不告诉模型**。只要它这一轮顺带说了半句话，本轮就按
-                 *    「最终回答」收尾 —— 界面上是一句「我来修改…」加一张失败卡片，没有下文。
-                 * 2. **每一轮都作废**。本来就是「边想边调」的模型（交错思考是它的正常
-                 *    工作方式）在这里永远过不去。
-                 *
-                 * 现在：只作废**第一次**，把助手这轮说的话和一句「刚才那批没执行、要做请
-                 * 重发」写进上下文，然后继续下一轮。同一次运行里再遇到，就照常执行 ——
-                 * 参数是流结束后才拼好的，完整性由 parseArgs 把关，不靠顺序猜。
-                 */
+                check(done) { "模型响应中断，本批工具没有执行。" }
                 val calls = accumulator.build()
-                if (reasoningAfterCall && calls.isNotEmpty() && droppedThinkingCalls == 0) {
-                    droppedThinkingCalls += calls.size
-                    val names = calls.joinToString("、") { it.name }
-                    trySend(
-                        AgentEvent.ToolFinished(
-                            callId = calls.first().id,
-                            name = calls.first().name,
-                            ok = false,
-                            output = "（思考还没结束就发出的 ${calls.size} 个调用没有执行：$names。已要求模型想清楚后重新发起。）",
-                            elapsedMs = 0,
-                        ),
-                    )
-                    if (text.isNotEmpty()) {
-                        messages += OutMessageDto(
-                            role = "assistant",
-                            content = MessageContent.text(text.toString()),
-                        )
-                    }
-                    messages += OutMessageDto(
-                        role = "user",
-                        content = MessageContent.text(
-                            "（系统提示）你在思考还没结束时就发出了 ${calls.size} 个工具调用（$names），" +
-                                "这一批**没有被执行**，文件和环境都没有任何变化。" +
-                                "如果仍然需要，请现在重新发出这些调用；不要把它们当作已经完成，也不要向用户报告已完成。",
-                        ),
-                    )
-                    continue
-                }
                 if (calls.isEmpty()) {
                     /*
                      * 只想了、什么都没说。
@@ -318,7 +273,7 @@ class AgentRunner(
                      * 这里补一句"你还没说完"再试一次 —— 只试一次，第二次还这样
                      * 就认了，别把一次对话拖成无限重试。
                      */
-                    if (text.isEmpty() && reasoningChars > 0 && emptyRounds < 1) {
+                    if (text.isEmpty() && reasoning.isNotEmpty() && emptyRounds < 1) {
                         emptyRounds++
                         messages += OutMessageDto(
                             role = "user",
@@ -330,17 +285,19 @@ class AgentRunner(
                         continue
                     }
                     // 没有工具调用 = 这一轮就是最终回答
-                    trySend(AgentEvent.Done)
-                    close()
-                    return@callbackFlow
+                    send(AgentEvent.Done)
+                    return@channelFlow
                 }
 
                 // 助手这轮既有话又有调用：两样都要回传，否则模型看不到自己刚才说了什么
                 messages += OutMessageDto(
                     role = "assistant",
                     content = MessageContent.text(text.toString()),
-                    toolCalls = accumulator.toDto(),
+                    toolCalls = accumulator.toDto(calls),
+                    reasoningContent = if (echoReasoning && reasoning.isNotEmpty()) reasoning.toString() else null,
                 )
+
+                calls.forEach { send(AgentEvent.ToolReady(it)) }
 
                 /*
                  * 没绑工作区时**不能**用 requireRoot —— 它会直接抛异常，
@@ -366,6 +323,7 @@ class AgentRunner(
                  * 两份写法迟早会漂移（一份忘了把异常兜住，另一份忘了算耗时）。
                  */
                 suspend fun invoke(call: AgentToolCall): Triple<ToolOutcome, Long, Long> {
+                    currentCoroutineContext().ensureActive()
                     val started = System.currentTimeMillis()
                     if (!selection.isCurrent()) return Triple(ToolOutcome.fail(WorkspaceSelection.Changed), 0, started)
                     val tool = tools.firstOrNull { it.name == call.name }
@@ -388,6 +346,16 @@ class AgentRunner(
                             0,
                             started,
                         )
+                    // 空参数只对不要求参数的工具有效。缺字段时不能让用户批准一张空卡。
+                    val missing = (tool.parameters["required"] as? JsonArray).orEmpty()
+                        .mapNotNull { (it as? JsonPrimitive)?.content }
+                        .filter { it !in args || args[it] is JsonNull }
+                    if (missing.isNotEmpty()) {
+                        return Triple(
+                            ToolOutcome.fail("${call.name} 缺少必填参数 ${missing.joinToString()}，没有执行。"),
+                            0, started,
+                        )
+                    }
                     val risk = tool.riskOf(args)
 
                     /*
@@ -400,15 +368,18 @@ class AgentRunner(
                      */
                     if (active.needsApproval(risk)) {
                         val request = ApprovalRequest(
-                            callId = call.id,
+                            callId = call.localId,
                             tool = tool.name,
                             risk = risk,
                             summary = summarize(tool.name, args),
                             argsJson = call.argumentsJson,
                         )
-                        trySend(AgentEvent.ApprovalPending(call.id, request))
-                        val decision = gate?.request(request) ?: ApprovalDecision.Allow
-                        trySend(AgentEvent.ApprovalCleared(call.id))
+                        val approval = gate ?: return Triple(
+                            ToolOutcome.fail("当前没有审批入口，未执行 ${call.name}。"), 0, started,
+                        )
+                        send(AgentEvent.ApprovalPending(call.localId, request))
+                        val decision = approval.request(request)
+                        currentCoroutineContext().ensureActive()
                         when (decision) {
                             ApprovalDecision.Deny -> return Triple(
                                 ToolOutcome.fail(
@@ -437,15 +408,25 @@ class AgentRunner(
                     val target = if (messageId.isNotBlank()) rewindTarget(tool.name, args, context) else null
                     val snapshot = target?.let { path ->
                         runCatching {
-                            Rewind.capture(conversationId, messageId, call.id, scope, path, remote)
-                        }.getOrNull()
+                            Rewind.capture(conversationId, messageId, call.localId, scope, path, remote)
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                     }
 
-                    val outcome = runCatching {
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        send(AgentEvent.ToolStarted(call))
+                    } catch (cancelled: CancellationException) {
+                        Rewind.discard(conversationId, snapshot)
+                        throw cancelled
+                    }
+                    val outcome = try {
+                        currentCoroutineContext().ensureActive()
                         selection.checkCurrent()
                         tool.execute(args, context)
-                    }.getOrElse {
-                        ToolOutcome.fail("工具异常：${it.message ?: it.javaClass.simpleName}")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ToolOutcome.fail("工具异常：${e.message ?: e.javaClass.simpleName}")
                     }
 
                     if (outcome is ToolOutcome.Ok && outcome.keepSnapshot) {
@@ -457,7 +438,9 @@ class AgentRunner(
                     return Triple(outcome, System.currentTimeMillis() - started, started)
                 }
 
-                fun report(call: AgentToolCall, outcome: ToolOutcome, elapsed: Long) {
+                // 同一助手消息中的 tool 回执必须连续，图片 user 消息放在整批回执之后。
+                val imageMessages = mutableListOf<OutMessageDto>()
+                suspend fun report(call: AgentToolCall, outcome: ToolOutcome, elapsed: Long) {
                     val ok = outcome is ToolOutcome.Ok
                     var output = when (outcome) {
                         is ToolOutcome.Ok -> outcome.output
@@ -482,9 +465,9 @@ class AgentRunner(
                     val diff = (outcome as? ToolOutcome.Ok)?.diff.orEmpty()
                     val files = (outcome as? ToolOutcome.Ok)?.files.orEmpty()
                     val artifacts = (outcome as? ToolOutcome.Ok)?.artifacts.orEmpty()
-                    trySend(
+                    send(
                         AgentEvent.ToolFinished(
-                            call.id, call.name, ok, output, elapsed, diff, files, artifacts,
+                            call.localId, call.name, ok, output, elapsed, diff, files, artifacts,
                         ),
                     )
                     messages += OutMessageDto(
@@ -500,7 +483,7 @@ class AgentRunner(
                      */
                     val images = (outcome as? ToolOutcome.Ok)?.images.orEmpty()
                     if (images.isNotEmpty()) {
-                        messages += OutMessageDto(
+                        imageMessages += OutMessageDto(
                             role = "user",
                             content = MessageContent.withImages("（上一步观察到的屏幕截图）", images),
                         )
@@ -520,20 +503,25 @@ class AgentRunner(
                  *   并发跑等于赌运气。
                  * - 只并发**连续**的一段：中间的写操作必须等前面的读完，
                  *   否则"先写后读"的顺序会被打乱。
-                 * - 事件仍按调用顺序发：`ToolStarted` 全发完后才逐个发 `ToolFinished`，
-                 *   界面上卡片不会跳来跳去。
+                 * - 卡片已按首片顺序占位；回执按协议顺序发，快的不能抢走慢的结果。
                  */
                 val runnable = calls
+
+                fun canParallel(call: AgentToolCall): Boolean {
+                    if (!isParallelSafe(call.name)) return false
+                    val tool = tools.firstOrNull { it.name == call.name } ?: return false
+                    val args = parseArgs(call.argumentsJson) ?: return false
+                    return !tool.mutating && tool.riskOf(args) == ToolRisk.READ
+                }
 
                 var cursor = 0
                 while (cursor < runnable.size) {
                     val current = runnable[cursor]
-                    if (isParallelSafe(current.name)) {
+                    if (canParallel(current)) {
                         var end = cursor
-                        while (end + 1 < runnable.size && isParallelSafe(runnable[end + 1].name)) end++
+                        while (end + 1 < runnable.size && canParallel(runnable[end + 1])) end++
                         val group = runnable.subList(cursor, end + 1)
 
-                        group.forEach { trySend(AgentEvent.ToolStarted(it)) }
                         val results = if (group.size == 1) {
                             listOf(invoke(group[0]))
                         } else {
@@ -547,26 +535,22 @@ class AgentRunner(
                         }
                         cursor = end + 1
                     } else {
-                        trySend(AgentEvent.ToolStarted(current))
                         val (outcome, elapsed, _) = invoke(current)
                         report(current, outcome, elapsed)
                         cursor++
                     }
                 }
+                messages += imageMessages
                 // 继续下一轮：让模型看结果接着说
             }
 
-            trySend(AgentEvent.Failed("已达到 $maxRounds 轮工具调用上限，先停在这里。可以把任务拆小一些再继续。"))
-            close()
-        } catch (e: kotlinx.coroutines.CancellationException) {
+            send(AgentEvent.Failed("已达到 $maxRounds 轮工具调用上限，先停在这里。可以把任务拆小一些再继续。"))
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            trySend(AgentEvent.Failed(e.message ?: "Agent 执行失败"))
-            close()
+            send(AgentEvent.Failed(e.message ?: "Agent 执行失败"))
         }
-
-        awaitClose { }
-    }
+    }.buffer(0) // 用背压保证事件不丢；尤其不能漏掉审批卡或最后一次 ToolFinished。
 
     /**
      * 能不能和相邻的只读调用一起并发跑。
@@ -611,7 +595,7 @@ class AgentRunner(
                 val to = flat("to")
                 if (op == "move" || op == "copy") "$path → $to" else "$op $path"
             }
-            "read_file", "write_file", "edit_file", "list_dir" -> flat("path")
+            "read_file", "write_file", "edit_file", "patch_file", "list_dir" -> flat("path")
             "web_fetch" -> flat("url")
             else -> flat("path").ifEmpty { flat("command") }.ifEmpty { flat("url") }
         }

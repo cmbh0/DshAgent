@@ -76,6 +76,8 @@ data class OutMessageDto(
     @SerialName("tool_call_id") val toolCallId: String? = null,
     /** 工具名，部分网关要求带。 */
     val name: String? = null,
+    /** 仅在同一轮 DeepSeek 工具续问时原样带回，否则省略。 */
+    @SerialName("reasoning_content") val reasoningContent: String? = null,
 )
 
 @Serializable
@@ -97,6 +99,7 @@ data class ChunkChoiceDto(
 data class DeltaDto(
     val role: String? = null,
     val content: String? = null,
+    val refusal: String? = null,
     /** 思维链增量。与 `content` 同级（设计文档 §11.5）。 */
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     /** 工具调用分片。与 `content` 同级。 */

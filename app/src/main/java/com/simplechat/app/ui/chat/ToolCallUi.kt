@@ -9,7 +9,7 @@ import com.simplechat.app.data.Res
  * 一条工具调用在界面上的快照。
  *
  * 与 `AgentToolCall` 分开：那个是协议对象（id + JSON 字符串），这个是**渲染对象**
- * —— 已经把参数压成一行人话、把输出截断、把状态归一成三种。UI 不该碰 JSON。
+ * —— 已经把参数压成一行人话、把输出截断、归一化状态。UI 不该碰 JSON。
  */
 @Immutable
 @Serializable
@@ -93,9 +93,17 @@ data class ToolCallUi(
      * 段号都会是 0 —— 后一轮的思考会被错挂到前一轮的工具上面。
      */
     val reasoningIndex: Int = -1,
+    /** 同一轮也可能多次交错说话、思考和调用。只在第一张卡记录整条回复的坐标。 */
+    val timeline: ToolTimeline? = null,
 ) {
+    val pending: Boolean get() = status == Status.PREPARING || status == Status.AWAITING ||
+        status == Status.RUNNING
+
     @Serializable
     enum class Status {
+        /** 正在接收参数或排队；未开始执行。 */
+        PREPARING,
+
         /** 正在跑。 */
         RUNNING,
 
@@ -118,6 +126,10 @@ data class ToolCallUi(
  * 两件事分开，改文案不会影响调用质量。
  */
 fun toolDisplayName(name: String): String = when {
+    name.isBlank() -> Res.get(R.string.tool_generic)
+    name == "patch_file" -> Res.get(R.string.tool_patch_file)
+    name == "search_content" -> Res.get(R.string.tool_search_content)
+    name == "find_files" -> Res.get(R.string.tool_find_files)
     name == "read_file" -> Res.get(R.string.tool_read_file)
     name == "file_info" -> Res.get(R.string.tool_file_info)
     name == "write_file" -> Res.get(R.string.tool_write_file)
@@ -180,7 +192,7 @@ fun activityLabel(name: String, argsJson: String): String {
             "delete" -> "正在删除文件"
             else -> "正在整理文件"
         }
-        "write_file", "edit_file" -> "正在写文件"
+        "write_file", "edit_file", "patch_file" -> "正在写文件"
         "web_fetch" -> "正在打开网页"
         "web_search" -> "正在搜索"
         "python" -> "正在运行 Python"
@@ -199,7 +211,8 @@ fun toolSummary(name: String, argsJson: String): String {
         (args[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 
     return when (name) {
-        "read_file", "write_file", "edit_file", "list_dir" -> str("path").orEmpty()
+        "read_file", "write_file", "edit_file", "patch_file", "list_dir" -> str("path").orEmpty()
+        "find_files", "search_content" -> str("pattern") ?: str("query") ?: str("path").orEmpty()
         "file_ops" -> {
             val path = str("path").orEmpty()
             val to = str("to")

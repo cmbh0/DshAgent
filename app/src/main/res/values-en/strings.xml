@@ -1210,6 +1210,17 @@
     <string name="screen_pipeline_vision">Screenshot</string>
     <string name="screen_pipeline_vision_hint">Looks at a screenshot and taps coordinates. For games and canvas UIs that expose no controls. Screenshots stay in memory.</string>
     <string name="screen_pipeline_hint">Once picked, the AI only gets the tools for that mode — it cannot switch to the other one on its own. Screenshot mode sends the current frame with every observation, along with resolution and scale, for UE/Unity style scenes.</string>
+    <string name="tool_generic">Tool call</string>
+    <string name="tool_patch_file">Patch file</string>
+    <string name="tool_find_files">Find files</string>
+    <string name="tool_search_content">Search files</string>
+    <string name="tool_receiving">Receiving arguments</string>
+    <string name="tool_queued">Queued</string>
+    <string name="tool_not_started">Not started</string>
+    <string name="tool_executing">Running</string>
+    <string name="tool_success">Succeeded</string>
+    <string name="tool_failure">Failed</string>
+    <string name="tool_failed_count">%1$d of %2$d failed</string>
     <string name="tool_run_steps">%1$d steps</string>
     <string name="tool_run_parallel">%1$d in parallel</string>
     <string name="tool_run_expand">Expand details of these %1$d calls</string>

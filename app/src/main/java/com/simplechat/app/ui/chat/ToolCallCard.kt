@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate as rotateDraw
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,10 +82,16 @@ import kotlinx.coroutines.launch
  *
  * 用 CompositionLocal 而不是一路加参数：卡片在 `ProcessTimeline` → `MessageList`
  * → `ChatScreen` 之间被调用四次，为了一个"点按钮"把回调穿过四层签名，
- * 每个中间层都得声明一个自己不用的参数。审批是**全局只有一个接收者**的动作，
- * 正是 CompositionLocal 该做的事。
+ * 每个中间层都得声明一个自己不用的参数。回调必须带卡片 id，防止点到下一张审批。
  */
-val LocalToolApproval = compositionLocalOf<(ApprovalDecision) -> Unit> { {} }
+val LocalToolApproval = compositionLocalOf<(String, ApprovalDecision) -> Unit> { { _, _ -> } }
+
+private fun toolHeadline(call: ToolCallUi): String {
+    val name = toolDisplayName(call.name)
+    if (call.status != ToolCallUi.Status.PREPARING) return name
+    val state = if (call.argsJson.isEmpty()) R.string.tool_receiving else R.string.tool_queued
+    return "$name · ${Res.get(state)}"
+}
 
 /**
  * 工具调用卡片。
@@ -161,7 +170,7 @@ fun ToolCallCard(
              * 两种展开程度，颜色不一样会让人以为"展开后换了个工具"。
              */
             ShimmerText(
-                text = toolDisplayName(call.name),
+                text = toolHeadline(call),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.processText,
                 active = call.status == ToolCallUi.Status.RUNNING,
@@ -176,26 +185,6 @@ fun ToolCallCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            /*
-             * 失败原因直接写在折叠行上。
-             *
-             * 早先失败只有一个红点，用户想知道"为什么"必须点开卡片、再在几百行输出里
-             * 找第一句报错。而失败的第一行通常就是答案（"文件不存在" / "没有 root"）——
-             * 把它放在行上，扫一眼就知道该不该重试、要不要换个说法。
-             *
-             * 与摘要抢空间时**让摘要先被压**：摘要是"动的是哪个文件"，失败原因是
-             * "为什么没成"，后者才是用户此刻要的。所以这一条不加 weight。
-             */
-            if (call.status == ToolCallUi.Status.FAILED && call.output.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = call.output.lineSequence().first().trim().take(46),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.danger,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -248,6 +237,18 @@ fun ToolCallCard(
                         .rotate(chevronAngle),
                 )
             }
+        }
+
+        // 失败原因独占一行，窄屏也不能把待核对的文件名挤掉。
+        if (call.status == ToolCallUi.Status.FAILED && call.output.isNotBlank() && !expanded) {
+            Text(
+                text = call.output.trim().lineSequence().first(),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.danger,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, top = 2.dp),
+            )
         }
 
         if (call.status == ToolCallUi.Status.AWAITING) {
@@ -363,12 +364,12 @@ private fun ApprovalRow(call: ToolCallUi) {
         )
         CapsuleButton(
             text = Res.get(R.string.approval_deny),
-            onClick = { approve(ApprovalDecision.Deny) },
+            onClick = { approve(call.id, ApprovalDecision.Deny) },
         )
         CapsuleButton(
             text = Res.get(R.string.approval_allow),
             selected = true,
-            onClick = { approve(ApprovalDecision.Allow) },
+            onClick = { approve(call.id, ApprovalDecision.Allow) },
         )
     }
 
@@ -383,28 +384,26 @@ private fun ApprovalRow(call: ToolCallUi) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
-                .clickable { approve(ApprovalDecision.AllowForSession) }
+                .clickable { approve(call.id, ApprovalDecision.AllowForSession) }
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         )
     }
 }
 
-/** 三个状态的小标记，直径 12dp。 */
+/** 状态不只靠颜色区分，读屏时也能分清未执行、成功和失败。 */
 @Composable
 private fun StatusGlyph(status: ToolCallUi.Status) {
     val colors = LocalChatColors.current
     val primary = MaterialTheme.colorScheme.primary
 
-    if (status == ToolCallUi.Status.AWAITING) {
-        // 一个静止的描边圈：不转，因为它在等人，不是在干活
-        Canvas(Modifier.size(12.dp)) {
-            val stroke = size.minDimension * 0.14f
-            drawCircle(
-                color = primary,
-                radius = size.minDimension / 2f - stroke,
-                style = Stroke(width = stroke),
-            )
-        }
+    if (status == ToolCallUi.Status.PREPARING || status == ToolCallUi.Status.AWAITING) {
+        val waiting = status == ToolCallUi.Status.AWAITING
+        Icon(
+            imageVector = AppIcons.Clock,
+            contentDescription = Res.get(if (waiting) R.string.approval_waiting else R.string.tool_not_started),
+            tint = if (waiting) primary else colors.placeholder,
+            modifier = Modifier.size(12.dp),
+        )
         return
     }
 
@@ -420,7 +419,8 @@ private fun StatusGlyph(status: ToolCallUi.Status) {
             ),
             label = "tool-spin-angle",
         )
-        Canvas(Modifier.size(12.dp)) {
+        val running = Res.get(R.string.tool_executing)
+        Canvas(Modifier.size(12.dp).semantics { contentDescription = running }) {
             val stroke = size.minDimension * 0.16f
             val inset = stroke / 2f
             rotateDraw(angle) {
@@ -438,11 +438,13 @@ private fun StatusGlyph(status: ToolCallUi.Status) {
         return
     }
 
-    val color = if (status == ToolCallUi.Status.FAILED) colors.danger else colors.placeholder
-    Canvas(Modifier.size(12.dp)) {
-        val radius = size.minDimension * 0.26f
-        drawCircle(color = color, radius = radius, center = center)
-    }
+    val failed = status == ToolCallUi.Status.FAILED
+    Icon(
+        imageVector = if (failed) AppIcons.Warning else AppIcons.Check,
+        contentDescription = Res.get(if (failed) R.string.tool_failure else R.string.tool_success),
+        tint = if (failed) colors.danger else colors.processText,
+        modifier = Modifier.size(12.dp),
+    )
 }
 
 private fun iconFor(name: String) = when {
@@ -457,6 +459,7 @@ private fun iconFor(name: String) = when {
     name == "python" -> AppIcons.Sparkles
     name == "generate_image" -> AppIcons.Image
     name == "web_fetch" -> AppIcons.Globe
+    name == "find_files" || name == "search_content" -> AppIcons.Search
     name == "list_dir" -> AppIcons.Database
     // 建目录 / 改名 / 复制 / 删除：用文件夹而不是文件图标 —— 这一步动的是"位置"，
     // 不是内容
@@ -757,6 +760,11 @@ fun ToolRunStrip(
     onPreview: (String) -> Unit = {},
 ) {
     if (calls.isEmpty()) return
+    if (calls.size == 1) {
+        // 单次调用只需展开一次就能核对参数、变更和回执。
+        ToolCallCard(calls.first(), modifier = modifier, onPreview = onPreview)
+        return
+    }
     val colors = LocalChatColors.current
 
     var expanded by remember(calls.first().id) { mutableStateOf(false) }
@@ -766,14 +774,15 @@ fun ToolRunStrip(
         label = "toolStripChevron",
     )
 
-    /*
-     * 钉住"当前那一次"：有正在跑的、有在等批准的就取最后一个（最新的），
-     * 否则取最后一次调用 —— 全部结束后不该回到第一行，那会显得"倒回去了"。
-     */
-    val active = calls.lastOrNull {
-        it.status == ToolCallUi.Status.RUNNING || it.status == ToolCallUi.Status.AWAITING
-    } ?: calls.last()
+    // 等待审批时标题必须与按钮属于同一调用。结束后保留失败提示，
+    // 不能因为最后一次读取成功就让前面失败的写入看起来也成功了。
     val awaiting = calls.firstOrNull { it.status == ToolCallUi.Status.AWAITING }
+    val failed = calls.count { it.status == ToolCallUi.Status.FAILED }
+    val active = awaiting
+        ?: calls.lastOrNull { it.status == ToolCallUi.Status.RUNNING }
+        ?: calls.lastOrNull { it.status == ToolCallUi.Status.PREPARING }
+        ?: calls.lastOrNull { it.status == ToolCallUi.Status.FAILED }
+        ?: calls.last()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -818,7 +827,7 @@ fun ToolRunStrip(
                      * 停下来的调用立刻回到静态灰字，不再抢注意力。
                      */
                     ShimmerText(
-                        text = toolDisplayName(call.name),
+                        text = toolHeadline(call),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.processText,
                         active = running,
@@ -846,7 +855,14 @@ fun ToolRunStrip(
              * 或者怀疑"刚刚明明看到三个文件被读"。`3 项并行` 是这一行能给的最短提示。
              */
             val running = calls.count { it.status == ToolCallUi.Status.RUNNING }
-            if (running > 1) {
+            if (failed > 0) {
+                Text(
+                    text = Res.get(R.string.tool_failed_count, failed, calls.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.danger,
+                )
+                Spacer(Modifier.width(4.dp))
+            } else if (running > 1) {
                 Text(
                     text = Res.get(R.string.tool_run_parallel, running),
                     style = MaterialTheme.typography.labelSmall,
@@ -900,7 +916,9 @@ fun ToolRunStrip(
                 modifier = Modifier.padding(start = 18.dp, top = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                calls.forEach { call -> ToolCallCard(call, onPreview = onPreview) }
+                calls.forEach { call ->
+                    key(call.id) { ToolCallCard(call, onPreview = onPreview) }
+                }
             }
         }
     }
