@@ -110,7 +110,7 @@ internal fun isSendableOutgoing(message: UiMessage): Boolean =
             when {
                 attachment.kind == Attachment.Kind.TEXT -> attachment.data.isNotBlank()
                 attachment.kind == Attachment.Kind.FILE -> attachment.path != null
-                attachment.isImage -> attachment.data.isNotBlank()
+                attachment.isImage -> attachment.data.isNotBlank() || attachment.isStored
                 else -> false
             }
         }

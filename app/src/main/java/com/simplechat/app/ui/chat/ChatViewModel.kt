@@ -14,6 +14,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.simplechat.app.R
 import com.simplechat.app.data.Attachment
 import com.simplechat.app.data.ChatRepository
+import com.simplechat.app.data.HistoryRetention
 import com.simplechat.app.ui.markdown.warmMarkdownCache
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
@@ -236,6 +237,8 @@ class ChatViewModel(
         }
 
     private var compactJob: Job? = null
+    private val compactionGate = CompactionGate()
+    private var retention by mutableStateOf(HistoryRetention())
 
     var presets by mutableStateOf<List<Preset>>(emptyList())
         private set
@@ -327,9 +330,6 @@ class ChatViewModel(
      * 流式期间的尾巴模式（只看最后几行）与它无关。
      */
     var autoCollapseThinking by mutableStateOf(true)
-
-    /** 自动压缩开关（设置页「对话与记忆」）。关掉只是不自动触发，手动压仍在。 */
-    var autoCompactEnabled by mutableStateOf(true)
 
     /**
      * 已经向服务端要过标题的会话。
@@ -467,41 +467,6 @@ class ChatViewModel(
     /** 上一次见到的远端模型列表（落库的那份），同理只用来比较。 */
     private var previousModelIds: List<String> = emptyList()
 
-    /**
-     * 压缩参数。默认值与 `StoredSettings` 一致 —— 这里只是界面层的缓存，
-     * 用户改了设置下一轮就生效，不用重启。
-     *
-     * 阈值与「保留条数」的含义已按 Operit 改掉：
-     * 不再有"保留最近 N 条"，摘要之后的**全部**消息都会照常发送；
-     * 触发只看 token 占用与「自上次摘要后的 user 消息数」两个阈值。
-     */
-    private var compactRatio: Float = ContextSummary.TokenThreshold
-    private var compactByCount: Boolean = true
-    private var compactCount: Int = ContextSummary.MessageCountThreshold
-    private var compactRules: String = ""
-
-    /**
-     * 大窗口豁免：窗口 ≥ 512K 时不按比例、也不按条数自动压。
-     *
-     * 1M 上下文的模型本来就装得下，把它当 128K 的模型压，损失的是摘要质量
-     * （四节摘要压不出 70 万 token 的细节），换来的是"上下文一直很干净"。
-     * 这笔账不划算，所以默认开着。
-     */
-    private var compactLargeWindowExempt: Boolean = true
-
-    /** 是否从窗口里预留本次请求的输出 token。关掉 = 按整个窗口算。 */
-    private var compactReserveOutput: Boolean = true
-
-    /** 长会话是否分段总结再合并。 */
-    private var compactChunked: Boolean = true
-
-    /**
-     * 上一次压缩之后的占用下界。
-     *
-     * 迟滞用：只有占用比它又高出 15% 才允许再自动压一次，
-     * 否则一次压不动的长会话会被一轮一轮地重压。
-     */
-    private var compactionFloorTokens: Int = 0
     private var proactiveChance: Int = 25
     private var proactiveIdleMinutes: Int = 20
 
@@ -706,7 +671,7 @@ class ChatViewModel(
          */
         viewModelScope.launch {
             snapshotFlow {
-                StatsInput(messages.toList(), settings, presets, compaction)
+                StatsInput(messages.toList(), settings, presets, compaction, retention)
             }
                 .collectLatest { input ->
                     delay(ContextStatsDebounceMs)
@@ -787,21 +752,7 @@ class ChatViewModel(
             presetId = value.contextPresetId,
             custom = value.contextWindowCustom,
         )
-        autoCompactEnabled = value.autoCompact
-        /*
-         * 阈值与参数直接来自设置，不再按模型窗口自动推导。
-         *
-         * Operit 的触发条件只有两个固定值：token 0.70、自上次摘要后 16 条
-         * user 消息。上一版按窗口大小算出一组比例/条数，看起来更"聪明"，
-         * 代价是同一个会话换个模型就从"刚压过"变成"又要压"，行为不可预期。
-         */
-        compactRatio = value.compactRatio
-        compactByCount = value.compactByCount
-        compactCount = value.compactCount
-        compactRules = value.compactRules
-        compactLargeWindowExempt = value.compactLargeWindowExempt
-        compactReserveOutput = value.compactReserveOutput
-        compactChunked = value.compactChunked
+        retention = value.retention
         proactiveChance = value.proactiveChance
         proactiveIdleMinutes = value.proactiveIdleMinutes
         /*
@@ -817,7 +768,7 @@ class ChatViewModel(
         profileAvatar = value.userAvatar
         homeIcon = value.homeIcon
         settings = settings.copy(
-            model = baseModel.copy(contextWindow = window),
+            model = baseModel.copy(contextWindow = value.compaction.effectiveWindow(window)),
             persona = value.userPersona,
             reasoningLevel = runCatching { ReasoningLevel.valueOf(value.reasoningLevelId) }
                 .getOrDefault(ReasoningLevel.OFF),
@@ -937,8 +888,6 @@ class ChatViewModel(
          */
         cancelCompaction()
         compaction = null
-        // 摘要没了，迟滞的下界也跟着失效：换会话不该继承上一段的"已压到多少"
-        compactionFloorTokens = 0
         currentConversationTitle = null
 
         /*
@@ -960,7 +909,7 @@ class ChatViewModel(
 
             val loaded = repository.loadActivePath(id)
 
-            val loadedCompaction = repository.getCompactions(id).lastOrNull()
+            val loadedCompaction = compactionGate.serialized { repository.getCompactions(id).latestOnPath(loaded) }
             val conversation = repository.findConversation(id)
 
             if (generation != switchGeneration) return@launch
@@ -1065,7 +1014,6 @@ class ChatViewModel(
         // 「新对话」的待用标题还在（用户可能先起好名再开始聊）
         currentConversationTitle = pendingTitle
         compaction = null
-        compactionFloorTokens = 0
         messages.clear()
         banner = null
         switching = false
@@ -1208,6 +1156,8 @@ class ChatViewModel(
              */
             stampWorkspace(conversationId)
 
+            // 只冻结本次提问之前的完整轮次；异步摘要既不阻塞发送，也不覆盖本轮。
+            if (currentConversationId == conversationId) startCompaction(automatic = true)
             val user = repository.appendUserMessage(conversationId, text, attachments)
             // 首条用户消息会触发库里自动命名，顶栏同步一次
             currentConversationTitle = repository.findConversation(conversationId)?.title
@@ -1236,9 +1186,6 @@ class ChatViewModel(
                  */
                 model = settings.model.id,
             )
-
-            // 快满了就先整理旧对话（后台进行，不挡这一轮）
-            autoCompactIfNeeded()
 
             /*
              * `@` 引用：先解析，再用它决定这一轮走不走 Agent。
@@ -1293,9 +1240,9 @@ class ChatViewModel(
         val existing = currentConversationId
         if (existing != null && repository.findConversation(existing) != null) return existing
 
+        cancelCompaction()
         messages.clear()
         compaction = null
-        compactionFloorTokens = 0
         val id = repository.createConversation(
             mode = settings.mode,
             provider = providerKind.name,
@@ -1334,440 +1281,169 @@ class ChatViewModel(
      * 切换版本会**整段替换下游**（旧分支的子树让位给新分支的），
      * 原地修补要处理的组合太多，读一遍反而又快又不会错。
      */
-    private suspend fun reloadPath(conversationId: String) {
+    private suspend fun reloadPath(conversationId: String): Boolean {
+        if (switching || currentConversationId != conversationId) return false
+        cancelCompaction()
+        val generation = switchGeneration
         val path = repository.loadActivePath(conversationId)
+        val active = compactionGate.serialized { repository.getCompactions(conversationId).latestOnPath(path) }
+        if (generation != switchGeneration || currentConversationId != conversationId) return false
         messages.clear()
         messages.addAll(path)
+        compaction = active
         pathRevision++
+        return true
     }
 
     // ── 上下文压缩 ────────────────────────────────────────
 
-    /**
-     * 压缩上下文：把**较早**的对话总结成一份**自包含的摘要**。
-     *
-     * 整套机制照搬 Operit（`AIMessageManager.summarizeMemory` +
-     * `ConversationService.generateSummaryFromPromptTurns`）：
-     *
-     * - 摘要是**唯一的历史参考**：生成它的时候把上一份摘要一起喂进去，
-     *   产出的新摘要整段取代旧的。所以不会出现"摘要的摘要"逐轮衰减。
-     * - 输入是**真实的对话轮次**（system 提示 + 原样 user/assistant + 一条
-     *   "请按照要求总结"的 user 指令），不是把几十条消息拼成一段大 transcript。
-     *   模型能看到谁在什么时候说了什么，时序不会糊。
-     * - 摘要之后的消息**全部照常发送**。没有"保留最近 N 条"这种参数 ——
-     *   保留区是摘要的盲区：它既不进摘要，又占着窗口，两头不讨好。
-     * - 末尾附一份**对话回顾**（每条消息压成一行），保住原话的语感。
-     *
-     * 本地消息一条都不删：压缩只改变 `buildRequestMessages()` 从哪开始取。
-     *
-     * ### 这一版修掉的两件事
-     *
-     * **一、总结的是哪一段。**
-     *
-     * 旧版从**最早**的一端丢弃消息、把剩下的**最近**那段送去总结，
-     * 却把 `throughMessageId` 记成最后一条消息 —— 也就是宣称"摘要已经覆盖
-     * 全部历史"。结果最早的那批消息（往往正是最初的设定与约束）
-     * **既没进摘要、也没被发出去**，就这么凭空消失了。
-     *
-     * 现在是标准做法：**总结最早的一段，最近的一段照常发送**。
-     * `throughMessageId` 记的是**被总结掉的那段的最后一条**，语义与
-     * `orderedOutgoingMessages` 里"覆盖位置之前的不再发"完全对上。
-     *
-     * **二、压完会不会又压。**
-     *
-     * 旧版的目标是"保留窗口的 85%"，而触发线是"窗口的 70%" ——
-     * 压完仍然在线上，下一轮立刻又触发，每一轮都把同一段新对话重写一遍。
-     * 现在目标线由 [AutoCompactPolicy] 给，**低于**触发线，压完就落到线下。
-     */
-    fun compactContext() {
-        if (compacting || isStreaming) return
+    fun compactContext() = startCompaction(automatic = false)
+
+    private fun startCompaction(automatic: Boolean) {
+        if (switching || isStreaming || compacting) return
+        if (automatic && (!stored.compaction.enabled || compactJob?.isActive == true)) return
         val conversationId = currentConversationId ?: return
+        val path = messages.toList()
+        if (automatic && path.isEmpty()) return
+        val existing = compaction?.takeIf { it.onPath(path) }
+        val revision = pathRevision
+        val snapshot = stored
+        val model = settings.model
+        val outputLimit = settings.maxTokens ?: model.maxOutputTokens
+        val system = settings.composedSystemPrompt(presets)
+        val english = ContextSummary.useEnglish()
+        val transport = SummaryTransport(
+            api = chatApi,
+            style = apiStyle,
+            provider = providerKind,
+            baseUrl = snapshot.baseUrl.ifBlank { providerKind.defaultBaseUrl },
+            apiKey = snapshot.apiKey,
+            extraHeaders = snapshot.extraHeaders,
+            model = model,
+        )
 
-        val existing = compaction
+        // 手动压缩可接管尚在计算触发条件的检查。执行中的实际网络请求不重复发起。
+        cancelCompaction()
+        val ticket = compactionGate.next()
+        fun current() = compactionGate.owns(ticket) && currentConversationId == conversationId &&
+            !switching && pathRevision == revision && compaction == existing &&
+            (!automatic || stored.compaction.enabled)
 
-        val candidates = compactionCandidates()
-        if (candidates.isEmpty()) {
-            banner = Res.get(R.string.compact_too_few)
-            return
-        }
+        // 本轮用户和助手可以继续追加；旧前缀若被重试或换分支则不再适用。
+        fun matches() = current() && messages.size >= path.size &&
+            path.indices.all { messages[it] == path[it] }
 
-        val plan = planCompaction(candidates)
-        if (plan == null) {
-            banner = Res.get(R.string.compact_too_long)
-            return
-        }
-
-        val toSummarize = plan.head
-        val throughId = toSummarize.last().id
-        val previousSummary = existing?.summary?.takeIf { it.isNotBlank() }
-
-        pendingAnchorId = throughId
-        compacting = true
-        compactPreview = ""
-        banner = null
-
-        compactJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                when (val outcome = summarize(previousSummary, toSummarize) { text ->
-                    compactPreview = text
-                }) {
-                    is SummaryOutcome.Failed -> {
-                        banner = Res.get(R.string.compact_failed_detail, outcome.reason)
+                val prepared = withContext(Dispatchers.Default) {
+                    CompactionPlan.prepare(
+                        path, existing, system, model.contextWindow, outputLimit,
+                        snapshot.compaction, snapshot.retention, automatic, english,
+                    )
+                }
+                if (!matches()) return@launch
+                val plan = when (prepared) {
+                    CompactionPreparation.NotNeeded -> {
+                        if (!automatic) banner = Res.get(R.string.compact_too_few)
+                        return@launch
                     }
+                    CompactionPreparation.TooLong -> {
+                        banner = Res.get(R.string.compact_too_long)
+                        return@launch
+                    }
+                    is CompactionPlan -> prepared
+                }
 
-                    is SummaryOutcome.Ok -> {
-                        /*
-                         * 对话回顾接在摘要后面（Operit 的 `dialogueReviewEnabled`，默认开）。
-                         * 它让模型在摘要之外还能看到"当时是怎么说的" —— 纯摘要会把语气
-                         * 磨平，续写时最先丢的就是这个。
-                         */
-                        val full = buildString {
-                            append(outcome.text)
-                            append("\n\n")
-                            append(ContextSummary.dialogueReview(toSummarize))
-                        }
-
+                pendingAnchorId = plan.throughId
+                compacting = true
+                if (!automatic) banner = null
+                val result = plan.execute { prompt ->
+                    transport.stream(prompt).collectSummary { text ->
+                        if (current()) compactPreview = text
+                    }
+                }
+                if (!matches() || !isActive) return@launch
+                when (result) {
+                    SummaryResult.TooLong -> banner = Res.get(R.string.compact_too_long)
+                    is SummaryResult.Failed -> banner = Res.get(
+                        R.string.compact_failed_detail,
+                        result.detail?.let { serverErrorText(it) } ?: Res.get(R.string.error_no_content),
+                    )
+                    is SummaryResult.Ok -> {
+                        val now = System.currentTimeMillis()
                         val entity = CompactionEntity(
                             id = existing?.id ?: UUID.randomUUID().toString(),
                             conversationId = conversationId,
-                            throughMessageId = throughId,
-                            summary = full,
-                            createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                            updatedAt = System.currentTimeMillis(),
+                            throughMessageId = plan.throughId,
+                            summary = result.text,
+                            createdAt = existing?.createdAt ?: now,
+                            updatedAt = now,
                         )
-                        repository.saveCompaction(entity)
-                        compaction = entity
-                        /*
-                         * 迟滞用的下界：压完之后占用了多少。
-                         * 下一次自动压缩要求"比这个下界还高出 15%"才允许，
-                         * 否则一次压不动的长会话会被反复压、反复失败。
-                         */
-                        compactionFloorTokens = TokenEstimate.of(full) + plan.tailTokens
+                        val saved = compactionGate.commit(
+                            ticket, existing, entity, ::matches, repository::saveCompaction, repository::deleteCompaction,
+                        )
+                        if (saved && matches()) compaction = entity
                     }
                 }
-            } catch (t: Throwable) {
-                /*
-                 * 取消不是失败。
-                 *
-                 * 切会话 / 新建对话会 cancel 这次压缩，`streamChat` 收到的是
-                 * CancellationException；不往外抛的话它会被当成"压缩失败：已取消"，
-                 * 在新会话里弹一条与用户无关的红条。
-                 */
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                banner = Res.get(R.string.compact_failed_detail, t.userMessage())
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (current()) banner = Res.get(R.string.compact_failed_detail, error.userMessage())
             } finally {
-                compacting = false
-                compactPreview = ""
-                // 锚点交还给 compaction.throughMessageId：两者本应相同，清掉避免状态重叠
-                pendingAnchorId = null
-            }
-        }
-    }
-
-    /** 一次摘要的结果。 */
-    private sealed interface SummaryOutcome {
-        data class Ok(val text: String) : SummaryOutcome
-        data class Failed(val reason: String) : SummaryOutcome
-    }
-
-    /** 这次压缩要总结哪一段。 */
-    private data class CompactionPlan(
-        /** 要送去总结的消息（最早的一段）。 */
-        val head: List<UiMessage>,
-        /** 留在后面照常发送的那部分有多长（token）。 */
-        val tailTokens: Int,
-    )
-
-    /**
-     * 可以被这次压缩覆盖的消息：**上次摘要之后**、且有内容的那些。
-     *
-     * 起点用 `throughMessageId`（Operit 用"最后一条 sender=summary 的消息"
-     * 当分界，这里是等价物，且分支切换时不会错位）：摘要之前的原文已经被
-     * 写进摘要，再发一遍就是重复计费。
-     */
-    private fun compactionCandidates(): List<UiMessage> {
-        val alreadyCovered = compaction
-            ?.let { c -> messages.indexOfFirst { it.id == c.throughMessageId } }
-            ?: -1
-        return messages
-            .filterIndexed { index, _ -> index > alreadyCovered }
-            .filter { !it.streaming && (it.content.isNotBlank() || it.toolCalls.isNotEmpty()) }
-    }
-
-    /**
-     * 算出这次压缩要总结哪一段。
-     *
-     * 目标：**压完之后**的占用（摘要 + 留下的原文）落到触发线**以下**。
-     * 留多少原文、总结多少，用一个收缩比估算：一份四节摘要大约是原文的
-     * 18% —— 这个数是经验值，估偏了只会多压或少压一点，不影响正确性。
-     *
-     * 切点必须落在**用户消息**上：否则留下的那段以半截助手回答开头，
-     * 请求里就出现"一个没有问题的回答"。
-     */
-    private fun planCompaction(candidates: List<UiMessage>): CompactionPlan? {
-        val decision = compactDecision(candidates)
-        val target = decision.targetTokens.coerceAtLeast(1)
-        val tokens = candidates.map { TokenEstimate.of(summarizableText(it)) }
-        val total = tokens.sum()
-
-        /*
-         * 摘要请求本身也要装得下。
-         *
-         * 开了分段摘要（[compactChunked]），输入可以摊到多段里；
-         * 没开就只允许一段 —— 一次塞 70 万 token 的请求，1M 的模型勉强收下，
-         * 128K 的模型直接被服务端拒掉，"压缩"反而成了压垮上下文的那一下。
-         */
-        val inputBudget = if (compactChunked) {
-            AutoCompactPolicy.SUMMARY_CHUNK_TOKENS * AutoCompactPolicy.MAX_SUMMARY_CHUNKS
-        } else {
-            AutoCompactPolicy.SUMMARY_CHUNK_TOKENS
-        }
-
-        var headTokens = 0
-        var tailTokens = total
-        var bestK = -1
-        var bestTail = 0
-        for (k in 1..candidates.size) {
-            headTokens += tokens[k - 1]
-            tailTokens -= tokens[k - 1]
-            val boundary = k == candidates.size || candidates[k].role == MessageRole.USER
-            if (!boundary) continue
-            if (headTokens > inputBudget) break
-            val after = (headTokens * AutoCompactPolicy.SUMMARY_SHRINK_RATIO).toInt() + tailTokens
-            if (after <= target) {
-                bestK = k
-                bestTail = tailTokens
-            }
-        }
-        if (bestK < 0) {
-            /*
-             * 目标线达不到 —— 通常是因为**留下**的那部分本身就超了。
-             * 这时退一步：能压多少压多少（至少别让早期的设定白丢），
-             * 剩下的交给迟滞兜底，不让它一轮一轮地重试。
-             */
-            headTokens = 0
-            for (k in 1..candidates.size) {
-                headTokens += tokens[k - 1]
-                if (headTokens > inputBudget) break
-                if (k == candidates.size || candidates[k].role == MessageRole.USER) {
-                    bestK = k
-                    bestTail = total - headTokens
+                if (compactionGate.owns(ticket)) {
+                    compactJob = null
+                    compacting = false
+                    compactPreview = ""
+                    pendingAnchorId = null
                 }
             }
-            if (bestK < 0) return null
         }
-        return CompactionPlan(
-            head = candidates.take(bestK),
-            tailTokens = bestTail,
-        )
+        compactJob = job
+        job.start()
     }
 
-    /**
-     * 这次的压缩判定。阈值全部来自 [AutoCompactPolicy]。
-     */
-    private fun compactDecision(candidates: List<UiMessage>): AutoCompactPolicy.Decision =
-        AutoCompactPolicy.decide(
-            windowTokens = settings.model.contextWindow,
-            outputTokens = settings.maxTokens ?: 0,
-            usedTokens = contextStats.usedTokens,
-            userRatio = compactRatio,
-            userCount = compactCount,
-            byCount = compactByCount,
-            largeWindowExempt = compactLargeWindowExempt,
-            reserveOutput = compactReserveOutput,
-            messagesSinceCompaction = userMessagesSinceCompaction(),
-            eligibleMessages = candidates.size,
-        )
+    fun clearCompaction() = editCompaction(null)
 
-    /**
-     * 真正去要那份摘要。
-     *
-     * 短会话走一趟；长会话**分段总结再合并**（见 [ContextSummary.chunkByTokens]）。
-     */
-    private suspend fun summarize(
-        previousSummary: String?,
-        toSummarize: List<UiMessage>,
-        onPartial: (String) -> Unit,
-    ): SummaryOutcome {
-        val chunks = if (compactChunked) {
-            ContextSummary.chunkByTokens(toSummarize, AutoCompactPolicy.SUMMARY_CHUNK_TOKENS)
-        } else {
-            listOf(toSummarize)
-        }
-        if (chunks.isEmpty()) return SummaryOutcome.Failed(Res.get(R.string.error_no_content))
+    fun updateCompactionSummary(text: String) = editCompaction(text.trim().ifEmpty { null })
 
-        if (chunks.size == 1) {
-            val system = ContextSummary.systemPrompt(
-                previousSummary = previousSummary,
-                rules = compactRules,
-            )
-            return requestSummary(
-                system = system,
-                body = conversationBody(chunks[0]),
-                instruction = ContextSummary.userMessage(),
-                onPartial = onPartial,
-            )
-        }
-
-        /*
-         * 分段：每段各总结一次。
-         *
-         * 每一段都**不带**上一次的摘要 —— 旧摘要留到最后合并时才参与，
-         * 否则它会被复制到每一段的输入里，误差段段放大。
-         */
-        val partials = mutableListOf<String>()
-        for ((index, chunk) in chunks.withIndex()) {
-            val system = ContextSummary.chunkPrompt(
-                chunkIndex = index + 1,
-                chunkTotal = chunks.size,
-                rules = compactRules,
-            )
-            val outcome = requestSummary(
-                system = system,
-                body = conversationBody(chunk),
-                instruction = ContextSummary.userMessage(),
-                onPartial = onPartial,
-            )
-            when (outcome) {
-                is SummaryOutcome.Failed -> return outcome
-                is SummaryOutcome.Ok -> partials += outcome.text
-            }
-        }
-
-        // 合并：几段摘要 + 上一次摘要 → 一份全新的、自包含的摘要
-        val mergeSystem = ContextSummary.mergePrompt(
-            previousSummary = previousSummary,
-            chunkCount = partials.size,
-            rules = compactRules,
-        )
-        return requestSummary(
-            system = mergeSystem,
-            body = emptyList(),
-            instruction = ContextSummary.mergeUserMessage(partials),
-            onPartial = onPartial,
-        )
-    }
-
-    /** 摘要请求里的对话部分：原样的 user / assistant 轮次。 */
-    private fun conversationBody(messages: List<UiMessage>): List<OutMessageDto> =
-        messages.map { message ->
-            OutMessageDto(
-                role = if (message.role == MessageRole.USER) "user" else "assistant",
-                content = MessageContent.text(
-                    if (message.role == MessageRole.USER) {
-                        userSummarizableText(message)
-                    } else {
-                        summarizableText(message)
-                    },
-                ),
-            )
-        }
-
-    /**
-     * 发一次摘要请求。
-     *
-     * 请求的形状与 Operit 一致：system → 原样对话 → 最后一条 user 指令。
-     *
-     * 不把对话拼成 `用户: ... / AI: ...` 的一大段：那样模型分不清
-     * "谁说的"和"哪句是引用"，摘要里经常把用户的要求写成 AI 的承诺。
-     */
-    private suspend fun requestSummary(
-        system: String,
-        body: List<OutMessageDto>,
-        instruction: String,
-        onPartial: (String) -> Unit,
-    ): SummaryOutcome {
-        val request = buildList {
-            add(OutMessageDto(role = "system", content = MessageContent.text(system)))
-            addAll(body)
-            add(OutMessageDto(role = "user", content = MessageContent.text(instruction)))
-        }
-        val collected = StringBuilder()
-        var failure: String? = null
-        try {
-            chatApi.streamChat(
-                baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
-                apiKey = stored.apiKey,
-                extraHeaders = stored.extraHeaders,
-                model = settings.model,
-                messages = request,
-                // 总结不需要思考，也不需要保留已存在的摘要上下文
-                thinkingEnabled = false,
-                temperature = 0.3,
-                provider = providerKind,
-            ).collect { event ->
-                when (event) {
-                    is StreamEvent.Content -> {
-                        collected.append(event.text)
-                        onPartial(collected.toString())
-                    }
-
-                    // 流内错误对象是**上游网关原文**：先翻成人话，认不出才保留原文
-                    is StreamEvent.Error -> failure = serverErrorText(event.message)
-                    else -> Unit
-                }
-            }
-        } catch (t: Throwable) {
-            /*
-             * 取消不是失败 —— 见 [compactContext] 里的说明。
-             */
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            failure = t.userMessage()
-        }
-        if (failure != null) return SummaryOutcome.Failed(failure)
-        val text = collected.toString().trim()
-        if (text.isEmpty()) return SummaryOutcome.Failed(Res.get(R.string.error_no_content))
-        return SummaryOutcome.Ok(text)
-    }
-
-    /**
-     * 摘要请求里这一条消息的正文。
-     *
-     * assistant 走 `outgoingAssistantText`：正文为空但动过手的轮次不能消失，
-     * 否则摘要会漏掉"查过什么、改过哪个文件"。
-     * 文本附件的内容要带上，否则"我上传的那份设定"会在压缩后凭空消失。
-     */
-    private fun summarizableText(message: UiMessage): String {
-        val body = if (message.role == MessageRole.ASSISTANT) {
-            outgoingAssistantText(message)
-        } else {
-            message.content
-        }
-        val extra = message.attachments
-            .filter { it.kind == Attachment.Kind.TEXT }
-            .joinToString("\n") { it.toPromptBlock() }
-        val images = message.attachments.count { it.isImage }
-        val text = if (extra.isBlank()) body.trim() else (body.trim() + "\n" + extra).trim()
-        // 图片本身不进摘要请求（模型看的是文字），但要留一句占位 ——
-        // 否则摘要里会出现"用户发了一张图"却不知道是什么，或者干脆整条消失。
-        return if (images > 0) "$text\n[image ×$images]".trim() else text
-    }
-
-    /** 用户消息：正文 + 文本附件，附件的 XML 围栏和正文一起进摘要。 */
-    private fun userSummarizableText(message: UiMessage): String = summarizableText(message)
-
-    /** 放弃压缩，恢复发送全部消息。**本地消息一条都没少。** */
-    fun clearCompaction() {
+    /** 编辑、清空和自动摘要共用相同的落库顺序，清空文本等同于恢复全部原文。 */
+    private fun editCompaction(text: String?) {
+        cancelCompaction()
         val active = compaction ?: return
-        compaction = null
-        compactionFloorTokens = 0
-        viewModelScope.launch { repository.deleteCompaction(active.id) }
-    }
-
-    /** 手工修正摘要（AI 记错人名地名时用）。 */
-    fun updateCompactionSummary(text: String) {
-        val active = compaction ?: return
-        val updated = active.copy(summary = text.trim(), updatedAt = System.currentTimeMillis())
+        val updated = text?.let { active.copy(summary = it, updatedAt = System.currentTimeMillis()) }
         compaction = updated
-        viewModelScope.launch { repository.saveCompaction(updated) }
+        viewModelScope.launch {
+            try {
+                compactionGate.serialized {
+                    if (updated == null) repository.deleteCompaction(active.id)
+                    else repository.saveCompaction(updated)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (currentConversationId == active.conversationId && compaction == updated && active.onPath(messages)) {
+                    compaction = active
+                    banner = Res.get(R.string.compact_failed_detail, error.userMessage())
+                }
+            }
+        }
     }
 
     fun cancelCompaction() {
+        compactionGate.next()
         compactJob?.cancel()
         compactJob = null
         compacting = false
         compactPreview = ""
         pendingAnchorId = null
+    }
+
+    /** 重试/续写复用原 id，光看锚点是否还在路径上不足以判断摘要有效。 */
+    private fun beforeReplyRewrite(id: String) {
+        cancelCompaction()
+        val active = compaction ?: return
+        val cut = messages.indexOfFirst { it.id == active.throughMessageId }
+        if (messages.indexOfFirst { it.id == id } in 0..cut) clearCompaction()
     }
 
     // ── 上下文统计 ────────────────────────────────────────
@@ -1813,24 +1489,17 @@ class ChatViewModel(
         val settings: ConversationSettings,
         val presets: List<Preset>,
         val compaction: CompactionEntity?,
+        val retention: HistoryRetention,
     )
 
     private fun computeContextStats(input: StatsInput): ContextStats {
         val messages = input.messages
         val settings = input.settings
         val presets = input.presets
-        val active = input.compaction
-
-        // —— 实际会发给 API 的部分 ——
+        val active = input.compaction?.takeIf { it.onPath(messages) }
         val system = settings.composedSystemPrompt(presets)
         val outgoing = orderedOutgoingMessages(messages, active)
-        val inContext = buildList {
-            if (system.isNotBlank()) add(system)
-            if (active != null && active.summary.isNotBlank()) add(active.summary)
-            outgoing.forEach { add(it.content) }
-        }
-        // 附件也要算进去：图片按每张上限 1024、文本附件按字数（见 RequestContent）
-        val attachmentTokens = outgoing.sumOf { attachmentTokenEstimate(it.attachments) }
+            .retainMedia(input.retention, ContextSummary.useEnglish())
 
         // —— 本地全部内容（含被压缩掉的）——
         val allTexts = messages.filter { !it.streaming }.map { it.content }
@@ -1840,7 +1509,7 @@ class ChatViewModel(
         val thinking = messages.mapNotNull { it.reasoningSeconds }
 
         return ContextStats(
-            usedTokens = TokenEstimate.ofAll(inContext) + attachmentTokens,
+            usedTokens = contextTokens(system, active?.summary, outgoing),
             windowTokens = settings.model.contextWindow,
             messageCount = messages.size,
             totalTokens = TokenEstimate.ofAll(allTexts),
@@ -1875,8 +1544,9 @@ class ChatViewModel(
 
         viewModelScope.launch {
             switchJob?.join()
+            beforeReplyRewrite(target.id)
             repository.resetForRetry(target.id, settings.model.id)
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
             startStream(conversationId, target.id)
         }
     }
@@ -1895,6 +1565,7 @@ class ChatViewModel(
         val index = messages.indexOfFirst { it.id == target.id }
         if (index < 0) return
 
+        cancelCompaction()
         viewModelScope.launch {
             // 挂在**被重新生成那条的父亲**下 → 成为它的兄弟，旧回答留着
             val fresh = repository.addActiveVariant(
@@ -1905,7 +1576,7 @@ class ChatViewModel(
                 reasoning = "",
                 status = MessageStatus.STREAMING,
             )
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
             startStream(conversationId, fresh.id)
         }
     }
@@ -1930,6 +1601,7 @@ class ChatViewModel(
 
         viewModelScope.launch {
             switchJob?.join()
+            beforeReplyRewrite(target.id)
             repository.resumeStreaming(target.id)
             patch(target.id) {
                 it.copy(
@@ -1960,6 +1632,7 @@ class ChatViewModel(
         if (text.isEmpty() && kept.isEmpty()) return
         val conversationId = currentConversationId ?: return
 
+        cancelCompaction()
         viewModelScope.launch {
             /*
              * 编辑重发 = 从这条消息重来，文件也要回到那一刻。
@@ -2003,7 +1676,7 @@ class ChatViewModel(
                 null
             }
 
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
             replyId?.let { startStream(conversationId, it) }
             if (replyId == null) repository.touchConversation(conversationId)
         }
@@ -2034,9 +1707,10 @@ class ChatViewModel(
     fun deleteMessage(target: UiMessage) {
         if (isStreaming) return
         val conversationId = currentConversationId ?: return
+        cancelCompaction()
         viewModelScope.launch {
             repository.deleteMessage(target.id)
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
         }
     }
 
@@ -2060,10 +1734,11 @@ class ChatViewModel(
         // 这条消息**及其之后**的所有改动都在撤销范围内 —— 后面的回复是建立在它之上的
         val ids = messages.drop(index).map { it.id }.toSet()
 
+        cancelCompaction()
         viewModelScope.launch {
             val report = rewindFiles(conversationId, ids)
             repository.truncateBefore(conversationId, target.id)
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
             banner = report.summary()
         }
     }
@@ -2131,11 +1806,12 @@ class ChatViewModel(
         val conversationId = currentConversationId ?: return
         if (variantIndex !in 0 until target.variantCount) return
 
+        cancelCompaction()
         viewModelScope.launch {
             val id = repository.messageIdAt(conversationId, target.parentId, variantIndex)
                 ?: return@launch
             repository.activateVariant(id, conversationId, target.parentId)
-            reloadPath(conversationId)
+            if (!reloadPath(conversationId)) return@launch
         }
     }
 
@@ -2710,7 +2386,7 @@ class ChatViewModel(
      * 就是 Operit 里那条 `SUMMARY` 轮的位置。
      */
     private suspend fun buildAnthropicRequestNow(prefix: UiMessage?): AnthropicRequest {
-        val active = compaction
+        val active = compaction?.takeIf { it.onPath(messages) }
         val system = settings.composedSystemPrompt(presets)
         val requestTitle = shouldRequestTitle()
         if (requestTitle) serverTitleRequestedFor = currentConversationId
@@ -2721,10 +2397,7 @@ class ChatViewModel(
          */
         val outgoing = orderedOutgoingMessages(messages, active)
             .filter { it.id != prefix?.id }
-        /*
-         * 附件全发，与 OpenAI 通道口径一致：图片是对话内容，不是缓存。
-         * 两条通道各写一份裁剪规则的话，迟早出现"换协议之后图片突然又没了"。
-         */
+            .retainMedia(retention, ContextSummary.useEnglish())
         val path = outgoing.mapIndexed { index, message ->
             val content = if (index == 0 && active != null && active.summary.isNotBlank()) {
                 withRecap(active.summary, message.content)
@@ -3017,58 +2690,6 @@ class ChatViewModel(
         val ext = safe.substringAfterLast('.', "")
         val stamp = System.currentTimeMillis().toString().takeLast(6)
         return if (ext.isEmpty()) "$base-$stamp" else "$base-$stamp.$ext"
-    }
-
-    /**
-     * 自动压缩：**双阈值**，token 比例或消息条数，任一满足就整理旧对话。
-     *
-     * 只用 token 比例会漏掉一类会话：一百多条短对白，每条几十字，占用始终不高，
-     * 但轮次密度太大 —— 模型对开头指令的注意力照样会散。Operit 也是这么分的
-     * （`enableSummaryByMessageCount` + `summaryMessageCountThreshold`）。
-     *
-     * 触发点放在**发送前**而不是流式结束后：结束时上下文已经"用掉了"，
-     * 下一轮还是超；发送前压，这一轮就轻了。压缩是异步的，不挡发送 ——
-     * 它生成的摘要会从下一轮开始生效。
-     *
-     * 具体的阈值怎么算（可用预算、窗口分档、大窗口豁免）全在
-     * [AutoCompactPolicy] 里，这里只负责调用。
-     */
-
-    private fun autoCompactIfNeeded() {
-        if (!autoCompactEnabled) return
-        if (compacting || isStreaming) return
-
-        val candidates = compactionCandidates()
-        val decision = compactDecision(candidates)
-        if (!decision.shouldCompact) return
-
-        /*
-         * **迟滞**：上一次压缩之后，占用降到了 [compactionFloorTokens]。
-         *
-         * 只有当占用比那个下界**又高出 15%** 时才允许再压一次 ——
-         * 否则一次压不动的长会话会被反复压、反复失败，而每一轮都在把
-         * 同一段对话重写一遍，摘要越来越像"刚才发生了什么"，早先的设定
-         * 反而被挤掉。
-         *
-         * 例外：已经越过保底线（[AutoCompactPolicy.Reason.HARD_LIMIT]）时
-         * 不受迟滞限制 —— 那种情况下"再试一次"比"卡住"好。
-         */
-        val floor = compactionFloorTokens
-        if (floor > 0 && decision.reason != AutoCompactPolicy.Reason.HARD_LIMIT) {
-            val nextFloor = (floor * 1.15f).toInt()
-            if (decision.usedTokens < nextFloor) return
-        }
-
-        compactContext()
-    }
-
-    /** 自上次摘要覆盖位置之后，用户说了几句。Operit 数的就是 `sender == "user"`。 */
-    private fun userMessagesSinceCompaction(): Int {
-        val covered = compaction
-            ?.throughMessageId
-            ?.let { id -> messages.indexOfFirst { it.id == id } }
-            ?: -1
-        return messages.drop(covered + 1).count { it.role == MessageRole.USER && !it.streaming }
     }
 
     // ── Agent 模式 ────────────────────────────────────────
@@ -3778,8 +3399,9 @@ class ChatViewModel(
          * 所以并进**历史第一条 user** 的正文前面，位置恰好就是 Operit 那条
          * summary 轮的位置（system 之后、所有对话之前）。
          */
-        val active = compaction
+        val active = compaction?.takeIf { it.onPath(messages) }
         val ordered = orderedOutgoingMessages(messages, active)
+            .retainMedia(retention, ContextSummary.useEnglish())
         val firstUserIndex = ordered.indexOfFirst {
             it.role == MessageRole.USER && isSendableOutgoing(it)
         }
@@ -3812,14 +3434,6 @@ class ChatViewModel(
                  *
                  * assistant 消息即使历史里挂着附件也只发正文：图片放进 assistant
                  * 在协议里是不合法的（会 400），而 AI 回复本来也不该带图。
-                 */
-                /*
-                 * **附件一律全发，不再按轮次裁剪。**
-                 *
-                 * 上一版把"图片只发最近 2 轮、文件最近 3 轮"当成省钱手段，
-                 * 代价是**换模型之后旧图全部消失**：用户说的"它不记得那张图"
-                 * 不是模型失忆，是我们根本没发。图片是对话内容，不是可回收的
-                 * 缓存 —— 要省 token 就在压缩那一层省，不能偷偷从记忆里删。
                  */
                 content = if (message.role != MessageRole.USER || message.attachments.isEmpty()) {
                     MessageContent.text(text)

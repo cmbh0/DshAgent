@@ -154,11 +154,22 @@ class RequestOrderingTest {
     }
 
     @Test
-    fun `compaction covering the whole path leaves only the user guard result`() {
+    fun legacyAnchorOnUserCannotSwallowItsAnswer() {
         val path = chain(4)
+        assertEquals(path, orderedOutgoingMessages(path, compaction("m2")))
+        assertTrue(orderedOutgoingMessages(path, compaction("m3")).isEmpty())
+        assertEquals(path, orderedOutgoingMessages(path, compaction("m3").copy(summary = "  ")))
+    }
 
-        // 覆盖到 m2，剩 m3（assistant）→ 首条不是 user → 全丢
-        assertTrue(orderedOutgoingMessages(path, compaction("m2")).isEmpty())
+    @Test
+    fun anchorIsResolvedBeforeFilteringBlankHistory() {
+        val path = chain(6).toMutableList()
+        path[1] = path[1].copy(content = "")
+        val active = compaction("m3")
+        assertEquals(listOf("c4", "c5"), orderedOutgoingMessages(path, active).contents())
+        val unrelated = compaction("other").copy(updatedAt = 30, summary = "other branch")
+        assertEquals(active, listOf(active, unrelated).latestOnPath(path))
+        assertEquals(null, listOf(unrelated).latestOnPath(path))
     }
 
     @Test

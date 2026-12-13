@@ -351,7 +351,7 @@
     <string name="models_fetch_failed">获取失败：%1$s</string>
     <string name="models_fetch_needs_key">（需先配置 API Key）</string>
     <string name="compact_too_few">消息还少，暂时不需要压缩。</string>
-    <string name="compact_too_long">上下文太长，压不动了：光是最近这些就装不进窗口。换个模型，或者新开一段对话。</string>
+    <string name="compact_too_long">单轮内容或摘要超出可用窗口。原消息和旧摘要未变，请调整窗口或换用容量更大的模型。</string>
     <string name="compact_failed">压缩失败</string>
     <string name="compact_failed_detail">压缩失败：%1$s</string>
     <string name="compact_divider_running">正在整理上下文</string>
@@ -1109,13 +1109,27 @@
     <!-- ── 上下文与记忆参数 ─────────────────────────────── -->
     <string name="tuning_title">上下文压缩</string>
     <string name="tuning_entry">上下文压缩参数</string>
-    <string name="tuning_entry_value">%1$d%% · 每 %2$d 条用户消息</string>
+    <string name="tuning_entry_value">%1$s%% · 每 %2$d 条用户消息</string>
     <string name="tuning_compact_group">上下文压缩</string>
     <string name="tuning_ratio">触发阈值</string>
-    <string name="tuning_compact_hint">两个阈值任一满足就压缩：占用达到上面的比例，或自上次摘要后用户说了这么多条。比例与条数是**基础值**，实际触发点按窗口大小上调（32K 到七成，1M 到九成）。右侧数字可直接点开输入，滑杆只给常用档位。摘要四节固定，写什么由提示词决定；这里只控制&quot;什么时候压&quot;。</string>
-    <string name="tuning_compact_policy_hint">上面三个开关决定&quot;什么时候压&quot;。比例与条数是**基础值**，实际触发点会按窗口大小上调 —— 32K 的模型到七成就该压，1M 的模型要到九成才压。压完之后会落到触发线以下，不会一轮一轮地重压。</string>
-    <string name="tuning_compact_large_exempt">大窗口不自动压</string>
-    <string name="tuning_compact_reserve_output">给输出留位置</string>
+    <string name="tuning_compact_hint">发送前检查已完成的轮次。窗口占用达到设定比例，或自上次摘要后用户消息达到设定条数，即在后台整理历史。本轮提问不计入，也不会写进摘要。</string>
+    <string name="tuning_profile">当前配置：%1$s</string>
+    <string name="tuning_manual">仅手动压缩</string>
+    <string name="tuning_max_window">最大上下文窗口</string>
+    <string name="tuning_max_mode">使用最大上下文窗口</string>
+    <string name="tuning_max_window_value">最大模式 · %1$s</string>
+    <string name="tuning_window_hint">1K = 1024 tokens。请按模型实际支持的窗口填写。这些设置只影响当前配置，不能扩大模型本身的容量。</string>
+    <string name="tuning_structure">摘要结构与回顾</string>
+    <string name="tuning_section_title">小节标题</string>
+    <string name="tuning_section_instruction">小节写作要求</string>
+    <string name="tuning_reset_section">恢复此小节的默认设置</string>
+    <string name="tuning_structure_hint">点小节标题修改名称和写作要求，留空则使用默认模板。补充规则会加在摘要提示词末尾。对话回顾会在正文后附上近期对话摘录。</string>
+    <string name="tuning_review_title">回顾标题</string>
+    <string name="tuning_history">历史附件 · 所有配置</string>
+    <string name="tuning_history_images">历史图片保留轮数</string>
+    <string name="tuning_history_media">历史音视频保留轮数</string>
+    <string name="tuning_history_reset">恢复默认轮数</string>
+    <string name="tuning_history_hint">按最近几轮用户消息计算。0 表示不再发送历史图片或音视频。当前提问的附件、文本文件和本地原件不受影响。</string>
     <string name="tuning_compact_chunked">长会话分段总结</string>
 
     <!-- ── 主动消息提示词 ───────────────────────────────── -->
@@ -1335,7 +1349,7 @@
     <string name="tuning_compact_count">条数阈值</string>
     <string name="tuning_count_unit">条</string>
     <string name="tuning_compact_rules">摘要补充规则</string>
-    <string name="tuning_compact_rules_hint">追加到压缩提示词末尾，优先级最高。写你绝对不能丢的东西。</string>
+    <string name="tuning_compact_rules_hint">加在摘要提示词末尾，用于保留重要信息。</string>
     <string name="tuning_compact_rules_placeholder">例如：所有代码标识符、文件路径、命令原文一律照抄，不许改写；金额与版本号必须保留。</string>
     <string name="tool_cancelled">已停止（用户中断，工具没有跑完）</string>
     <string name="api_test_timeout">测试超时：25 秒内没有响应。端点可能把 /models 转给了不响应的后端，换个地址或直接用「发送」验证。</string>

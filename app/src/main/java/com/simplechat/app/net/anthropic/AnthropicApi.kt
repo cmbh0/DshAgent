@@ -88,16 +88,20 @@ class AnthropicApi(
                     }
 
                     var finished = false
+                    var sawStopReason = false
                     while (!finished) {
                         currentCoroutineContext().ensureActive()
 
                         val line = source.readUtf8Line()
                         if (line == null) {
+                            // EOF 不是协议层的完成。保留兼容通道的部分正文，但摘要不能据此覆盖原历史。
+                            if (!sawStopReason) emit(StreamEvent.Stopped("incomplete"))
                             finished = true
                         } else {
                             when (val result = parser.parse(line)) {
                                 is AnthropicStreamParser.Result.Events ->
                                     result.events.forEach {
+                                        if (it is StreamEvent.Stopped && !it.reason.isNullOrBlank()) sawStopReason = true
                                         emit(it)
                                         emittedAny = true
                                     }

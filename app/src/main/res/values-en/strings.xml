@@ -349,7 +349,7 @@
     <string name="models_fetch_failed">Fetch failed: %1$s</string>
     <string name="models_fetch_needs_key">(API key required first)</string>
     <string name="compact_too_few">Not enough messages to compact yet.</string>
-    <string name="compact_too_long">This conversation is too long to compact: the recent turns alone already exceed the window. Try another model, or start a new conversation.</string>
+    <string name="compact_too_long">A turn or summary exceeds the available window. The original messages and previous summary are unchanged. Check the window size or switch to a larger model.</string>
     <string name="compact_failed">Compaction failed</string>
     <string name="compact_failed_detail">Compaction failed: %1$s</string>
     <string name="compact_divider_running">Tidying context</string>
@@ -1107,13 +1107,27 @@
     <!-- ── Context & memory tuning ──────────────────────── -->
     <string name="tuning_title">Context compaction</string>
     <string name="tuning_entry">Context compaction tuning</string>
-    <string name="tuning_entry_value">%1$d%% · every %2$d user msgs</string>
+    <string name="tuning_entry_value">%1$s%% · every %2$d user msgs</string>
     <string name="tuning_compact_group">Compaction</string>
     <string name="tuning_ratio">Trigger threshold</string>
-    <string name="tuning_compact_hint" formatted="false">Compression fires when either threshold is met: usage reaches the ratio above, or you have sent this many messages since the last summary. The ratio and the count are base values — the real trigger moves later as the window grows (32K at 70%, 1M at 90%). Tap the number to type an exact value; the slider only offers common steps. The summary keeps its fixed four sections — this page only controls *when* it happens.</string>
-    <string name="tuning_compact_policy_hint" formatted="false">The three switches above decide *when* compaction happens. The ratio and the message count are base values — the real trigger moves later as the window grows: a 32K model compacts at 70%, a 1M model waits until 90%. After a compaction the usage drops below the trigger, so it never re-compacts the same turns round after round.</string>
-    <string name="tuning_compact_large_exempt">Don\'t auto-compact large windows</string>
-    <string name="tuning_compact_reserve_output">Reserve room for output</string>
+    <string name="tuning_compact_hint" formatted="false">Before sending, completed turns are summarized in the background if either the window threshold or the user-message count since the last summary is reached. The new question is not counted or summarized.</string>
+    <string name="tuning_profile">Active profile: %1$s</string>
+    <string name="tuning_manual">Manual only</string>
+    <string name="tuning_max_window">Maximum context window</string>
+    <string name="tuning_max_mode">Use maximum window</string>
+    <string name="tuning_max_window_value">Max mode · %1$s</string>
+    <string name="tuning_window_hint">1K = 1024 tokens. Use the limits your model supports. These values apply to this profile only and cannot increase the model capacity.</string>
+    <string name="tuning_structure">Summary sections and review</string>
+    <string name="tuning_section_title">Section title</string>
+    <string name="tuning_section_instruction">Section instructions</string>
+    <string name="tuning_reset_section">Reset this section</string>
+    <string name="tuning_structure_hint">Tap a section to edit its title and instructions. Leave a field empty to use its default. Extra rules go at the end of the prompt. Dialogue Review adds recent excerpts after the summary.</string>
+    <string name="tuning_review_title">Review title</string>
+    <string name="tuning_history">History attachments · All profiles</string>
+    <string name="tuning_history_images">Previous turns with images</string>
+    <string name="tuning_history_media">Previous turns with audio or video</string>
+    <string name="tuning_history_reset">Reset history limits</string>
+    <string name="tuning_history_hint">Limits count previous user turns. Set a limit to 0 to omit all earlier images or media. Current attachments, text files and local originals are unaffected.</string>
     <string name="tuning_compact_chunked">Summarize long chats in parts</string>
 
     <!-- ── Proactive nudge ──────────────────────────────── -->
@@ -1333,7 +1347,7 @@
     <string name="tuning_compact_count">Message threshold</string>
     <string name="tuning_count_unit">msgs</string>
     <string name="tuning_compact_rules">Extra summary rules</string>
-    <string name="tuning_compact_rules_hint">Appended to the end of the compaction prompt, highest priority. Put what must never be lost here.</string>
+    <string name="tuning_compact_rules_hint">Added at the end of the summary prompt to highlight important details.</string>
     <string name="tuning_compact_rules_placeholder">e.g. copy every identifier, path and command verbatim; never round numbers or versions.</string>
     <string name="tool_cancelled">Stopped (interrupted by user; the tool did not finish)</string>
     <string name="api_test_timeout">Test timed out: no response within 25s. The endpoint may be routing /models to a backend that never answers.</string>

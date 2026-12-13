@@ -2,50 +2,27 @@ package com.simplechat.app.ui.chat
 
 import com.simplechat.app.R
 import com.simplechat.app.data.Res
-import com.simplechat.app.data.TokenEstimate
+import com.simplechat.app.data.CompactionSettings
+import com.simplechat.app.data.SummarySection
 
-/**
- * 上下文摘要：**整套抄自 Operit**（`FunctionalPrompts.SUMMARY_PROMPT` 与
- * `AIMessageManager.summarizeMemory`）。
- *
- * ### 为什么不再自己写一套
- *
- * 上一版是"把旧对话拼成一份 transcript，让模型写一段前情提要"，再自己定
- * 触发比例、保留条数、增量边界。每一处都要单独调，而且调好一个会破坏另一个：
- * 保留多了压缩没意义，保留少了人名开始漂；比例调高容易撞窗口，调低又会
- * 反复摘要同一段。
- *
- * Operit 的做法是**固定的四节结构 + 上一份摘要整段继承**：
- *
- * 1. 摘要不是"补充说明"，而是**唯一的历史参考**（它自己这么写的）；
- * 2. 每次生成的是**全新、自包含**的一份，上一次摘要作为输入并进去，
- *    所以不会出现"摘要的摘要"逐轮衰减；
- * 3. 输出必须落在四个固定小节里 —— 核心任务、互动与设定、对话历程、关键信息。
- *    模型没有"自由发挥成一段散文"的空间，路径、命令、人名这些硬信息
- *    才有地方落。
- * 4. 末尾附一份**对话回顾**：每条消息压成一行摘录。摘要负责"讲清楚发生了什么"，
- *    回顾负责"保留原话的语感"，两者不互相替代。
- *
- * 这里只做搬运，不做"优化"。要改就改在 [PromptCn] / [PromptEn] 本身，
- * 不要在调用侧再套一层自己的规则。
- */
+/** 以旧摘要和新的完整轮次生成一份可独立使用的摘要。默认模板随语言切换。 */
 internal object ContextSummary {
 
     /**
      * 触发摘要的 token 占用比例。Operit 的默认值就是 0.70
      * （`ModelConfigDefaults.DEFAULT_SUMMARY_TOKEN_THRESHOLD`）。
      */
-    const val TokenThreshold = 0.70f
+    const val TokenThreshold = CompactionSettings.DefaultRatio
 
     /**
      * 按条数触发的阈值：**自上次摘要之后的 user 消息数**。
      * Operit 默认 16（`DEFAULT_SUMMARY_MESSAGE_COUNT_THRESHOLD`）。
      */
-    const val MessageCountThreshold = 16
+    const val MessageCountThreshold = CompactionSettings.DefaultCount
 
     fun useEnglish(): Boolean = !Res.bool(R.bool.ui_is_cjk)
 
-    /** 原文照抄，连分隔线与"不得更改格式"的措辞一起。 */
+    /** 已有中英文模板；自定义项仅覆盖用户实际修改的部分。 */
     private const val PromptCn = """你是负责生成对话摘要的AI助手。你的任务是根据"上一次的摘要"（如果提供）和"最近的对话内容"，生成一份全新的、独立的、全面的摘要。这份新摘要将完全取代之前的摘要，成为后续对话的唯一历史参考。
 
 **必须严格遵循以下固定格式输出，不得更改格式结构：**
@@ -138,6 +115,44 @@ internal object ContextSummary {
 5. Goal: the summary must be self-contained so that even if the AI forgets the original conversation, it can fully reconstruct context, current status, progress, and next actions.
 6. Recency: focus first on the most recent part of the conversation (about the last 30% of input), then review earlier content. If new messages conflict with old content, use the latest messages and explain the differences."""
 
+    private val sectionIds = listOf("core_task", "interaction", "progress", "key_info")
+
+    /** 直接用默认模板作编辑器占位，不在配置里保存翻译后的文案。 */
+    fun defaultSections(english: Boolean = useEnglish()): Map<String, SummarySection> {
+        val blocks = (if (english) PromptEn else PromptCn).split("\n\n")
+        return sectionIds.mapIndexed { index, id ->
+            val section = blocks[3 + index]
+            id to SummarySection(
+                title = section.substringBefore('\n').drop(1).dropLast(1),
+                instruction = section.substringAfter('\n'),
+            )
+        }.toMap()
+    }
+
+    private fun template(english: Boolean, sections: Map<String, SummarySection>): String {
+        val prompt = if (english) PromptEn else PromptCn
+        if (sections.isEmpty()) return prompt
+        val blocks = prompt.split("\n\n")
+        val body = defaultSections(english).mapNotNull { (id, default) ->
+            val edit = sections[id] ?: SummarySection()
+            if (!edit.enabled) return@mapNotNull null
+            val title = edit.title.trim().ifBlank { default.title }
+            val instruction = edit.instruction.trim().ifBlank { default.instruction }
+            val header = if (english) "[$title]" else "【$title】"
+            "$header\n$instruction"
+        }
+        // 自定义结构后，旧的格式说明仍会强制模型写回已关闭的标题，改用不点名的要求。
+        val format = if (english) {
+            "Use only the section headers shown above, in order. Keep the title and separators."
+        } else {
+            "仅按上述顺序和标题输出已列出的小节，保留摘要标题和分隔线。"
+        }
+        return (blocks.take(3) + body + blocks[7] + format + blocks.drop(9)).joinToString("\n\n")
+    }
+
+    internal fun withoutInjectedMemory(text: String): String =
+        text.replace(Regex("<memory>.*?</memory>", RegexOption.DOT_MATCHES_ALL), "").trim()
+
     /**
      * 摘要的系统提示词。
      *
@@ -150,8 +165,9 @@ internal object ContextSummary {
         previousSummary: String?,
         rules: String,
         english: Boolean = useEnglish(),
+        sections: Map<String, SummarySection> = emptyMap(),
     ): String {
-        val base = if (english) PromptEn else PromptCn
+        val base = template(english, sections)
         val withPrevious = if (previousSummary.isNullOrBlank()) {
             base
         } else if (english) {
@@ -178,68 +194,6 @@ internal object ContextSummary {
     // ── 分段摘要（长会话） ───────────────────────────────────────
 
     /**
-     * 把要总结的消息按 token 预算切成若干段。
-     *
-     * ### 为什么需要分段
-     *
-     * 摘要请求**本身也要过一遍模型的窗口**。要总结 80 万 token 的对话时，
-     * 那个请求就是 80 万 token 输入 + 若干 token 输出 —— 1M 的模型勉强够，
-     * 128K 的模型直接被服务端拒掉，于是"压缩"成了压垮上下文的最后一步。
-     *
-     * 窗口越大越危险：1M 窗口下 0.70 触发线 = 70 万 token，一次性发出去
-     * 就算塞得进，模型对着 70 万字的上下文做单次压缩，质量也远比
-     * 分几段各自压缩再合并要差 —— 注意力被摊薄，细节大量丢失。
-     *
-     * 所以：**分段总结，再合并**（map-reduce）。每段都是一段正常的对话，
-     * 模型能认真读；最后再把几段摘要合成一份。
-     *
-     * 切分点落在**用户消息边界**上，不能切在中间 —— 否则会出现
-     * "一个没有问题的回答"这种半截消息，摘要里会凭空多出半个诉求。
-     */
-    fun chunkByTokens(
-        messages: List<UiMessage>,
-        budgetTokens: Int,
-    ): List<List<UiMessage>> {
-        if (messages.isEmpty()) return emptyList()
-        val budget = budgetTokens.coerceAtLeast(8_000)
-
-        /*
-         * 先按**回合**分组：一条 user 消息 + 它后面紧跟的 assistant 消息。
-         *
-         * 切分点必须落在回合之间。切在回合中间会出现"一个没有问题的回答"，
-         * 摘要模型看到半截回答，很可能把它当成用户最后的要求。
-         *
-         * 回合的切法也保证了**不丢消息**：每一段要么整轮进去，要么整轮不进去。
-         */
-        val turns = mutableListOf<List<UiMessage>>()
-        var pending = mutableListOf<UiMessage>()
-        for (message in messages) {
-            if (message.role == MessageRole.USER && pending.isNotEmpty()) {
-                turns += pending.toList()
-                pending = mutableListOf()
-            }
-            pending += message
-        }
-        if (pending.isNotEmpty()) turns += pending.toList()
-
-        val chunks = mutableListOf<List<UiMessage>>()
-        var current = mutableListOf<UiMessage>()
-        var currentTokens = 0
-        for (turn in turns) {
-            val tokens = TokenEstimate.ofAll(turn.map { it.content })
-            if (current.isNotEmpty() && currentTokens + tokens > budget) {
-                chunks += current.toList()
-                current = mutableListOf()
-                currentTokens = 0
-            }
-            current += turn
-            currentTokens += tokens
-        }
-        if (current.isNotEmpty()) chunks += current.toList()
-        return chunks
-    }
-
-    /**
      * 分段摘要里每一段用的系统提示词。
      *
      * 与整段摘要的提示词**同一套四节结构**，只是多一段"这是第几段"的交代，
@@ -251,8 +205,9 @@ internal object ContextSummary {
         chunkTotal: Int,
         rules: String,
         english: Boolean = useEnglish(),
+        sections: Map<String, SummarySection> = emptyMap(),
     ): String {
-        val base = if (english) PromptEn else PromptCn
+        val base = template(english, sections)
         val notice = if (english) {
             """
             This is part $chunkIndex of $chunkTotal of a long conversation.
@@ -284,8 +239,9 @@ internal object ContextSummary {
         chunkCount: Int,
         rules: String,
         english: Boolean = useEnglish(),
+        sections: Map<String, SummarySection> = emptyMap(),
     ): String {
-        val base = if (english) PromptEn else PromptCn
+        val base = template(english, sections)
         val notice = if (english) {
             """
             The conversation was too long to summarize in one pass.
@@ -352,7 +308,11 @@ internal object ContextSummary {
      * 我们的工具过程不在正文 XML 里，而是在 [UiMessage.toolCalls] 上，所以
      * 这里直接按结构生成「工具名 + 参数摘要 + 状态」，比解析 XML 更准。
      */
-    fun dialogueReview(messages: List<UiMessage>, english: Boolean = useEnglish()): String {
+    fun dialogueReview(
+        messages: List<UiMessage>,
+        english: Boolean = useEnglish(),
+        title: String = "",
+    ): String {
         val labelUser = if (english) "user" else "用户"
         val labelAi = "AI"
         val omitted = if (english) "[Empty]" else "[空]"
@@ -369,7 +329,7 @@ internal object ContextSummary {
             buildString {
                 val speaker = if (message.role == MessageRole.USER) labelUser else labelAi
                 val body = if (message.role == MessageRole.USER) {
-                    condense(pruneUser(message.content, english), head = 240, tail = 96)
+                    condense(pruneUser(withoutInjectedMemory(message.content), english), head = 240, tail = 96)
                 } else {
                     condense(message.content, head = 280, tail = 120)
                 }
@@ -399,13 +359,13 @@ internal object ContextSummary {
         val kept = ArrayDeque<String>()
         var total = 0
         for (block in blocks.asReversed()) {
-            if (total + block.length > ReviewBudgetChars && kept.isNotEmpty()) break
+            if (total + block.length > ReviewBudgetChars) break
             kept.addFirst(block)
             total += block.length
         }
 
         return buildString {
-            append(reviewHeader(english))
+            append(title.trim().ifBlank { reviewHeader(english) })
             append('\n')
             if (kept.size < blocks.size) {
                 val skipped = blocks.size - kept.size

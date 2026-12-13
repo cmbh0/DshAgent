@@ -65,10 +65,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.simplechat.app.BuildConfig
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -77,11 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,7 +87,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.simplechat.app.ui.common.MenuShape
-import com.simplechat.app.ui.common.ContainerShape
 import com.simplechat.app.ui.common.BubbleShapeOut
 import com.simplechat.app.App
 import com.simplechat.app.R
@@ -709,23 +704,18 @@ fun SettingsScreen(
                             onScaleCommit = { scope.launch { store.setFontScale(it) } },
                         )
 
-                        SettingsPage.TUNING -> TuningPage(
-                            stored = stored,
-                            onToggleCompact = { scope.launch { store.setAutoCompact(it) } },
-                            onRatio = { scope.launch { store.setCompactRatio(it) } },
-                            onToggleCompactByCount = {
-                                scope.launch { store.setCompactByCount(it) }
-                            },
-                            onCompactCount = { scope.launch { store.setCompactCount(it) } },
-                            onCompactRules = { scope.launch { store.setCompactRules(it) } },
-                            onToggleLargeExempt = {
-                                scope.launch { store.setCompactLargeWindowExempt(it) }
-                            },
-                            onToggleReserveOutput = {
-                                scope.launch { store.setCompactReserveOutput(it) }
-                            },
-                            onToggleChunked = { scope.launch { store.setCompactChunked(it) } },
-                        )
+                        SettingsPage.TUNING -> androidx.compose.runtime.key(stored.activeProfileId) {
+                            CompactionPage(
+                                stored = stored,
+                                onEdit = { change ->
+                                    val profileId = stored.activeProfileId
+                                    scope.launch { store.updateCompaction(profileId, change) }
+                                },
+                                onRetention = { images, media ->
+                                    scope.launch { store.setHistoryRetention(images, media) }
+                                },
+                            )
+                        }
                         SettingsPage.IMAGE -> ImageApiPage(stored = stored, scope = scope, store = store)
                         SettingsPage.ABOUT -> AboutPage(onReplayOnboarding = onReplayOnboarding)
 
@@ -1089,7 +1079,7 @@ fun SettingsScreen(
                     dialog = SettingsDialog.ContextCustom
                 } else {
                     dialog = null
-                    scope.launch { store.setContextPreset(picked.name) }
+                    scope.launch { store.setContextPreset(stored.activeProfileId, picked.name) }
                 }
             },
         )
@@ -1104,7 +1094,7 @@ fun SettingsScreen(
                 dialog = null
                 val tokens = value.filter { it.isDigit() }.toIntOrNull() ?: 0
                 if (tokens > 0) {
-                    scope.launch { store.setContextPreset(ModelResolver.ContextPreset.CUSTOM.name, tokens) }
+                    scope.launch { store.setContextPreset(stored.activeProfileId, ModelResolver.ContextPreset.CUSTOM.name, tokens) }
                 }
             },
         )
@@ -1559,11 +1549,15 @@ private fun RootPage(
         SettingsNavRow(
             icon = AppIcons.Sliders,
             label = stringResource(R.string.tuning_entry),
-            value = stringResource(
-                R.string.tuning_entry_value,
-                (stored.compactRatio * 100).toInt(),
-                stored.compactCount,
-            ),
+            value = when {
+                !stored.compaction.enabled -> stringResource(R.string.tuning_manual)
+                !stored.compaction.byCount -> ratioLabel(stored.compaction.ratio) + "%"
+                else -> stringResource(
+                    R.string.tuning_entry_value,
+                    ratioLabel(stored.compaction.ratio),
+                    stored.compaction.count,
+                )
+            },
             onClick = { onOpen(SettingsPage.TUNING) },
         )
     }
@@ -2510,7 +2504,9 @@ private fun ApiPage(
         SettingsRow(
             title = stringResource(R.string.settings_context),
             icon = AppIcons.Layers,
-            value = when (preset) {
+            value = if (stored.compaction.maxWindowEnabled) {
+                stringResource(R.string.tuning_max_window_value, TokenEstimate.format(stored.compaction.maxWindowTokens))
+            } else when (preset) {
                 ModelResolver.ContextPreset.AUTO ->
                     stringResource(R.string.context_auto) + " · " + TokenEstimate.format(effectiveWindow)
                 ModelResolver.ContextPreset.CUSTOM ->
@@ -3108,345 +3104,6 @@ private fun FontPage(
             enabled = !follow,
             valueRange = 0f..fontSizeSteps.lastIndex.toFloat(),
             onValueChangeFinished = { onScaleCommit(fontSizeSteps[index].first) },
-        )
-    }
-}
-
-// ══════════════════════════════════════════════════════════
-//  二级：上下文与记忆
-// ══════════════════════════════════════════════════════════
-
-/**
- * 上下文与摘要的参数。
- *
- * 默认值与 Operit 完全一致：token 0.70 触发、自上次摘要后 16 条用户消息触发、
- * 摘要固定四节。这里只留**真的会改变行为**的几个数。
- *
- * "保留最近几条"已经删掉：摘要之后的消息本来就全部照常发送，
- * 保留区只会成为摘要的盲区 —— 既不进摘要，又占着窗口。
- */
-@Composable
-private fun TuningPage(
-    stored: StoredSettings,
-    onToggleCompact: (Boolean) -> Unit,
-    onRatio: (Float) -> Unit,
-    onToggleCompactByCount: (Boolean) -> Unit,
-    onCompactCount: (Int) -> Unit,
-    onCompactRules: (String) -> Unit,
-    onToggleLargeExempt: (Boolean) -> Unit,
-    onToggleReserveOutput: (Boolean) -> Unit,
-    onToggleChunked: (Boolean) -> Unit,
-) {
-    SettingsSectionLabel(stringResource(R.string.tuning_compact_group))
-
-    SettingsCard {
-        SettingsSwitchRow(
-            icon = AppIcons.Collapse,
-            label = stringResource(R.string.settings_auto_compact),
-            checked = stored.autoCompact,
-            onCheckedChange = onToggleCompact,
-        )
-        SettingsSliderRow(
-            icon = AppIcons.Sliders,
-            label = stringResource(R.string.tuning_ratio),
-            value = stored.compactRatio,
-            range = 0.10f..0.95f,
-            intervals = 17,
-            enabled = stored.autoCompact,
-            onCommit = onRatio,
-            number = NumberEdit(
-                value = kotlin.math.round(stored.compactRatio * 100).toInt(),
-                suffix = "%",
-                range = 10..95,
-                onCommit = { onRatio(it / 100f) },
-            ),
-        )
-        SettingsSwitchRow(
-            icon = AppIcons.MessageSquare,
-            label = stringResource(R.string.tuning_compact_by_count),
-            checked = stored.compactByCount,
-            onCheckedChange = onToggleCompactByCount,
-        )
-        SettingsSliderRow(
-            icon = AppIcons.MessageSquare,
-            label = stringResource(R.string.tuning_compact_count),
-            value = stored.compactCount.toFloat(),
-            range = 4f..200f,
-            // 不画刻度：196 个刻度会连成一条实线。这个范围也不需要吸附到整档，
-            // 松手时按整数落库（见 onCommit 的 round）
-            intervals = 0,
-            enabled = stored.autoCompact && stored.compactByCount,
-            onCommit = { onCompactCount(kotlin.math.round(it).toInt()) },
-            number = NumberEdit(
-                value = stored.compactCount,
-                suffix = stringResource(R.string.tuning_count_unit),
-                range = 4..200,
-                onCommit = onCompactCount,
-            ),
-        )
-    }
-
-    Text(
-        text = stringResource(R.string.tuning_compact_hint),
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
-        color = LocalChatColors.current.placeholder,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
-
-    /*
-     * 三个"什么时候压"的开关。
-     *
-     * 它们不改变触发**比例**本身，而是回答三个更实际的问题：
-     *
-     * - 大窗口（≥512K）要不要也按比例压？1M 的模型装得下，压了纯亏。
-     * - 窗口里要不要给输出留位置？窗口是输入输出共享的。
-     * - 太长的会话要不要分段总结？一次塞几十万 token，128K 的模型直接拒收。
-     */
-    SettingsCard {
-        SettingsSwitchRow(
-            icon = AppIcons.Expand,
-            label = stringResource(R.string.tuning_compact_large_exempt),
-            checked = stored.compactLargeWindowExempt,
-            onCheckedChange = onToggleLargeExempt,
-        )
-        SettingsSwitchRow(
-            icon = AppIcons.Sliders,
-            label = stringResource(R.string.tuning_compact_reserve_output),
-            checked = stored.compactReserveOutput,
-            onCheckedChange = onToggleReserveOutput,
-        )
-        SettingsSwitchRow(
-            icon = AppIcons.ListChecks,
-            label = stringResource(R.string.tuning_compact_chunked),
-            checked = stored.compactChunked,
-            onCheckedChange = onToggleChunked,
-        )
-    }
-
-    Text(
-        text = stringResource(R.string.tuning_compact_policy_hint),
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
-        color = LocalChatColors.current.placeholder,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
-
-    /*
-     * 摘要规则：模型对**末尾的显式要求**服从度最高，所以这段会被拼到摘要
-     * 提示词的最后（见 `ContextSummary.systemPrompt`）。
-     */
-    SettingsCard {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text(
-                text = stringResource(R.string.tuning_compact_rules),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = stringResource(R.string.tuning_compact_rules_hint),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
-                color = LocalChatColors.current.placeholder,
-                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
-            )
-            // 无 key：每次输入都以本地 state 为准。带 key 的话，DataStore 回写一次
-            // `stored` 就变一次，Composable 被重建、光标直接跳回开头。
-            var rules by remember { mutableStateOf(stored.compactRules) }
-            FieldBox {
-                BasicTextField(
-                    value = rules,
-                    onValueChange = {
-                        rules = it
-                        onCompactRules(it)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 72.dp, max = 200.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    decorationBox = { inner ->
-                        Box {
-                            if (rules.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.tuning_compact_rules_placeholder),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = LocalChatColors.current.placeholder,
-                                )
-                            }
-                            inner()
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    Spacer(Modifier.size(24.dp))
-}
-
-/**
- * 行尾那个可编辑的数字。
- *
- * 滑杆只能给"整档"的值，而压缩阈值这种参数经常需要填一个具体数
- * （比如 0.83、37 条）。所以右边是一个真的输入框：点一下就能改，
- * 回车或失焦时夹到合法区间并落盘。
- */
-private data class NumberEdit(
-    val value: Int,
-    val suffix: String,
-    val range: IntRange,
-    val onCommit: (Int) -> Unit,
-)
-
-/**
- * 「标题 + 当前值（可编辑）+ 一条滑杆」。
- *
- * 拖动过程中只改本地草稿，**松手才落盘** —— 每帧写一次 DataStore 会明显卡，
- * 而且会把用户拖过的每一个中间值都记一遍历史。
- */
-@Composable
-private fun SettingsSliderRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    intervals: Int,
-    enabled: Boolean = true,
-    number: NumberEdit? = null,
-    onCommit: (Float) -> Unit,
-) {
-    val colors = LocalChatColors.current
-    var draft by remember(value) { mutableStateOf(value) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = RowPadH, end = 16.dp, top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.size(RowIconColumn), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (enabled) MaterialTheme.colorScheme.onSurface else colors.placeholder,
-                modifier = Modifier.size(RowIcon),
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else colors.placeholder,
-            modifier = Modifier.weight(1f),
-        )
-        if (number != null) {
-            NumberPill(number = number, enabled = enabled)
-        }
-    }
-    AppSlider(
-        value = draft,
-        onValueChange = { draft = it },
-        valueRange = range,
-        intervals = intervals,
-        enabled = enabled,
-        onValueChangeFinished = { onCommit(draft) },
-        modifier = Modifier.padding(start = RowPadH - 4.dp, end = 12.dp, bottom = 6.dp),
-    )
-}
-
-/**
- * 药丸形数字输入。
- *
- * 两个细节：
- * - **只吃数字**，并且截断到 3 位 —— 中文输入法、粘贴带单位都能被挡在外面。
- * - **失焦也算提交**。用户点空白处收起键盘是常态，不提交的话他以为改了，
- *   实际还是旧值。
- */
-@Composable
-private fun NumberPill(
-    number: NumberEdit,
-    enabled: Boolean,
-) {
-    val colors = LocalChatColors.current
-    val focusManager = LocalFocusManager.current
-    var focused by remember { mutableStateOf(false) }
-    /*
-     * 用 `TextFieldValue` 而不是纯 String：点进来时把旧值**全选**。
-     * 不选的话光标停在末尾，用户按 "8" 会得到 "708" —— 再被夹成 95，
-     * 看起来像输入框坏了。
-     */
-    var draft by remember { mutableStateOf(TextFieldValue(number.value.toString())) }
-    // 已经提交过的值：回车会先 commit 再 clearFocus，失焦回调会再走一遍 ——
-    // 没有这道去重，同一个数会往 DataStore 写两次
-    var committed by remember { mutableStateOf(number.value) }
-
-    // 滑杆拖动会改 value：没在输入时跟着走，正在输入时别抢光标
-    LaunchedEffect(number.value) {
-        if (!focused) {
-            val text = number.value.toString()
-            draft = TextFieldValue(text, selection = TextRange(text.length))
-            committed = number.value
-        }
-    }
-
-    fun commit() {
-        val parsed = draft.text.trim().toIntOrNull()
-        val clamped = (parsed ?: committed).coerceIn(number.range.first, number.range.last)
-        val text = clamped.toString()
-        draft = TextFieldValue(text, selection = TextRange(text.length))
-        if (clamped != committed) {
-            committed = clamped
-            number.onCommit(clamped)
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .clip(PillShape)
-            .background(if (enabled) colors.fieldBackground else colors.fieldBackground.copy(alpha = 0.5f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicTextField(
-            value = draft,
-            onValueChange = { value ->
-                val digits = value.text.filter { it.isDigit() }.take(3)
-                draft = value.copy(text = digits, selection = TextRange(digits.length))
-            },
-            enabled = enabled,
-            singleLine = true,
-            textStyle = MaterialTheme.typography.labelMedium.copy(
-                color = if (enabled) MaterialTheme.colorScheme.primary else colors.placeholder,
-                fontWeight = FontWeight.Medium,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    commit()
-                    focusManager.clearFocus()
-                },
-            ),
-            modifier = Modifier
-                .widthIn(min = 18.dp)
-                .onFocusChanged { state ->
-                    if (state.isFocused) {
-                        focused = true
-                        // 全选旧值：点一下就能直接改成新数
-                        draft = draft.copy(selection = TextRange(0, draft.text.length))
-                    } else if (focused) {
-                        focused = false
-                        commit()
-                    }
-                },
-        )
-        Text(
-            text = number.suffix,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = colors.placeholder,
-            modifier = Modifier.padding(start = 2.dp),
         )
     }
 }

@@ -240,74 +240,12 @@ data class StoredSettings(
     val fast: Boolean = false,
     /** 历史遗留的最大输出（新版用 [maxOutputTokens]，这里保留兼容旧数据）。 */
     val maxTokens: Int = 0,
-    /** 上下文档位：AUTO / K128 / K256 / M1 / CUSTOM（见 `ModelResolver.ContextPreset`）。 */
-    val contextPresetId: String = "AUTO",
-    /** 自定义上下文窗口（token），仅 CUSTOM 档位生效。 */
-    val contextWindowCustom: Int = 0,
     /** 最大输出 token；0 = 交给服务端默认。 */
     val maxOutputTokens: Int = 0,
-    /**
-     * 自动压缩：上下文用到七成、或自上次摘要后攒够 16 条用户消息时，
-     * 先把旧对话整理成摘要。
-     *
-     * 两个阈值都是 Operit 的默认值（`ModelConfigDefaults`）。关掉之后不会
-     * 自动触发，但输入栏那颗上下文环里仍可手动压 —— 开关管的是"要不要
-     * 替我决定"，不是"能不能压"。
-     */
-    val autoCompact: Boolean = true,
-    /**
-     * 按消息条数触发压缩。
-     *
-     * token 比例管不住「一百条短对白」这种会话：每条几十字，累计占用不高，
-     * 但轮次太多，模型对开头指令的注意力照样会被稀释。所以是双阈值，
-     * 任一满足即压 —— 与 Operit 的做法一致。
-     */
-    val compactByCount: Boolean = true,
-    /** 条数阈值：**自上次摘要之后**的用户消息数（Operit 默认 16）。 */
-    val compactCount: Int = 16,
-    /**
-     * 自定义摘要规则：追加到压缩提示词末尾。
-     *
-     * Operit 的 `summaryCustomRules` 就是这个位置。默认四节模板已经覆盖
-     * "发生了什么 / 关键事实 / 未解决"，这里只写领域约束，例如
-     * 「变量名与命令必须原样保留」。
-     */
-    val compactRules: String = "",
-    /**
-     * 大窗口豁免：窗口 ≥ 512K 时**不按比例、也不按条数**自动压。
-     *
-     * 默认开。1M 上下文的模型本来就装得下，把它当 128K 的模型压，
-     * 换来的是"上下文一直很干净"，赔上的是摘要质量 —— 四节摘要压不出
-     * 70 万 token 的细节，早先定下的东西最先被磨掉。
-     *
-     * 只剩一条保底：占用真的越过可用预算时仍然会压（那种情况下
-     * 不压就是让请求被服务端拒掉）。
-     */
-    val compactLargeWindowExempt: Boolean = true,
-    /**
-     * 是否从窗口里预留本次请求的输出 token。
-     *
-     * 默认开。窗口是"输入 + 输出"共享的：窗口 1M、输出预留 128K 时，
-     * 输入真正能用的是 872K。不预留就等于默认输出不占位置 ——
-     * 占用显示 70 万、请求实际要 82 万，已经超了。
-     */
-    val compactReserveOutput: Boolean = true,
-    /**
-     * 长会话**分段总结再合并**。
-     *
-     * 默认开。摘要请求本身也要过一遍模型的窗口：一次塞 70 万 token，
-     * 128K 的模型直接被服务端拒掉，1M 的模型勉强收下但质量很差
-     * （注意力被摊薄）。分段之后每段都是一段正常的对话，
-     * 最后再把几段摘要合成一份。
-     */
-    val compactChunked: Boolean = true,
-    /**
-     * 上下文占用到多少比例时自动压缩（Operit 默认 0.70）。
-     *
-     * 不再按模型窗口自动推导：同一个会话换个模型就换一套阈值，用户看到的
-     * 行为会变得不可预期。一个数，调了就是调了。
-     */
-    val compactRatio: Float = 0.70f,
+    /** 摘要选项跟着当前模型配置切换，旧版的全局值作为升级初值。 */
+    val compaction: CompactionSettings = CompactionSettings(),
+    /** 历史媒体轮数为全局设置，不改变附件的本地存储。 */
+    val retention: HistoryRetention = HistoryRetention(),
     /**
      * 「AI 主动发消息」：每小时触发一次的基准概率（百分比）。
      *
@@ -529,6 +467,9 @@ data class StoredSettings(
     val activeProfile: ModelProfile?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
 
+    val contextPresetId: String get() = compaction.presetId
+    val contextWindowCustom: Int get() = compaction.contextTokens
+
     val hasKey: Boolean get() = apiKey.isNotBlank()
 
     /** 改 Base URL 不能顺便把原网关的私有令牌发往新站点。路径变化不影响，跨源需重新保存。 */
@@ -614,20 +555,13 @@ class SettingsStore(private val context: Context) {
             topP = prefs[Keys.TOP_P] ?: StoredSettings().topP,
             fast = prefs[Keys.FAST] ?: StoredSettings().fast,
             maxTokens = prefs[Keys.MAX_TOKENS] ?: StoredSettings().maxTokens,
-            contextPresetId = prefs[Keys.CONTEXT_PRESET] ?: StoredSettings().contextPresetId,
-            contextWindowCustom = prefs[Keys.CONTEXT_CUSTOM] ?: StoredSettings().contextWindowCustom,
             maxOutputTokens = prefs[Keys.MAX_OUTPUT] ?: StoredSettings().maxOutputTokens,
             userPersona = prefs[Keys.USER_PERSONA] ?: StoredSettings().userPersona,
-            autoCompact = prefs[Keys.AUTO_COMPACT] ?: StoredSettings().autoCompact,
-            compactRatio = prefs[Keys.COMPACT_RATIO] ?: StoredSettings().compactRatio,
-            compactByCount = prefs[Keys.COMPACT_BY_COUNT] ?: StoredSettings().compactByCount,
-            compactCount = prefs[Keys.COMPACT_COUNT] ?: StoredSettings().compactCount,
-            compactRules = prefs[Keys.COMPACT_RULES] ?: StoredSettings().compactRules,
-            compactLargeWindowExempt = prefs[Keys.COMPACT_LARGE_EXEMPT]
-                ?: StoredSettings().compactLargeWindowExempt,
-            compactReserveOutput = prefs[Keys.COMPACT_RESERVE_OUTPUT]
-                ?: StoredSettings().compactReserveOutput,
-            compactChunked = prefs[Keys.COMPACT_CHUNKED] ?: StoredSettings().compactChunked,
+            compaction = readCompaction(prefs, active?.id.orEmpty()),
+            retention = HistoryRetention(
+                imageTurns = prefs[Keys.IMAGE_HISTORY] ?: HistoryRetention().imageTurns,
+                mediaTurns = prefs[Keys.MEDIA_HISTORY] ?: HistoryRetention().mediaTurns,
+            ),
             proactiveChance = prefs[Keys.PROACTIVE_CHANCE] ?: StoredSettings().proactiveChance,
             proactiveIdleMinutes = prefs[Keys.PROACTIVE_IDLE] ?: StoredSettings().proactiveIdleMinutes,
             onboardingDone = prefs[Keys.ONBOARDING_DONE] ?: StoredSettings().onboardingDone,
@@ -812,6 +746,7 @@ class SettingsStore(private val context: Context) {
             val left = list.filterNot { it.id == profileId }
             if (left.isEmpty()) return@edit
             prefs[Keys.PROFILES] = ProfileList.encode(left)
+            prefs.remove(summaryKey(profileId))
             if (prefs[Keys.ACTIVE_PROFILE] == profileId || prefs[Keys.ACTIVE_PROFILE].isNullOrBlank()) {
                 prefs[Keys.ACTIVE_PROFILE] = left.first().id
                 writeProfile(prefs, left.first())
@@ -1051,10 +986,13 @@ class SettingsStore(private val context: Context) {
     }
 
     /** 上下文档位；选 CUSTOM 时同时写入自定义值。 */
-    suspend fun setContextPreset(presetId: String, custom: Int = 0) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.CONTEXT_PRESET] = presetId
-            if (custom > 0) prefs[Keys.CONTEXT_CUSTOM] = custom
+    suspend fun setContextPreset(profileId: String, presetId: String, custom: Int = 0) {
+        updateCompaction(profileId) { options ->
+            options.copy(
+                presetId = presetId,
+                contextTokens = if (custom > 0) custom.coerceIn(4_096, 4_000_000) else options.contextTokens,
+                maxWindowEnabled = false,
+            )
         }
     }
 
@@ -1111,44 +1049,40 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.SCREEN_PIPELINE] = id }
     }
 
-    suspend fun setAutoCompact(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.AUTO_COMPACT] = enabled }
+    private fun summaryKey(profileId: String) = stringPreferencesKey("summary_profile_$profileId")
+
+    private fun readCompaction(prefs: Preferences, profileId: String): CompactionSettings =
+        CompactionSettings.decode(
+            prefs[summaryKey(profileId)] ?: prefs[summaryKey("")],
+            legacy = CompactionSettings(
+                presetId = prefs[Keys.CONTEXT_PRESET] ?: "CUSTOM",
+                contextTokens = prefs[Keys.CONTEXT_CUSTOM] ?: CompactionSettings.DefaultWindow,
+                enabled = prefs[Keys.AUTO_COMPACT] ?: true,
+                ratio = prefs[Keys.COMPACT_RATIO] ?: CompactionSettings.DefaultRatio,
+                byCount = prefs[Keys.COMPACT_BY_COUNT] ?: true,
+                count = prefs[Keys.COMPACT_COUNT] ?: CompactionSettings.DefaultCount,
+                rules = prefs[Keys.COMPACT_RULES].orEmpty(),
+                chunked = prefs[Keys.COMPACT_CHUNKED] ?: true,
+            ),
+        )
+
+    /** 每次以最新值为基础，只改当前字段，避免快速编辑回写旧值。 */
+    suspend fun updateCompaction(profileId: String, edit: (CompactionSettings) -> CompactionSettings) {
+        context.settingsDataStore.edit { prefs ->
+            // 首次配置模型之前，也可以先调默认值。切换配置时不把延迟的编辑写到新配置上。
+            if (profileId.isNotEmpty() && readProfiles(prefs).none { it.id == profileId }) return@edit
+            val updated = edit(readCompaction(prefs, profileId))
+            if (updated.ratio > 0f && updated.ratio < 1f && updated.count > 0) {
+                prefs[summaryKey(profileId)] = updated.encode()
+            }
+        }
     }
 
-    /** 压缩触发比例。夹在 0.10~0.95：再低会一直压，再高等于不压。 */
-    suspend fun setCompactRatio(ratio: Float) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_RATIO] = ratio.coerceIn(0.10f, 0.95f) }
-    }
-
-    /** 按条数触发压缩。 */
-    suspend fun setCompactByCount(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_BY_COUNT] = enabled }
-    }
-
-    suspend fun setCompactCount(count: Int) {
-        // Operit 的默认是 16。范围放宽到 4~200：滑杆只给常用区间，
-        // 特殊会话（几十条短对白）要能直接填一个更大的数。
-        context.settingsDataStore.edit { it[Keys.COMPACT_COUNT] = count.coerceIn(4, 200) }
-    }
-
-    /** 自定义摘要规则（追加到压缩提示词）。 */
-    suspend fun setCompactRules(text: String) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_RULES] = text.trim().take(2_000) }
-    }
-
-    /** 大窗口豁免：窗口 ≥ 512K 时不按比例/条数自动压。 */
-    suspend fun setCompactLargeWindowExempt(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_LARGE_EXEMPT] = enabled }
-    }
-
-    /** 是否从窗口里预留输出 token。 */
-    suspend fun setCompactReserveOutput(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_RESERVE_OUTPUT] = enabled }
-    }
-
-    /** 长会话是否分段总结再合并。 */
-    suspend fun setCompactChunked(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.COMPACT_CHUNKED] = enabled }
+    suspend fun setHistoryRetention(images: Int? = null, media: Int? = null) {
+        context.settingsDataStore.edit { prefs ->
+            if (images != null && images >= 0) prefs[Keys.IMAGE_HISTORY] = images
+            if (media != null && media >= 0) prefs[Keys.MEDIA_HISTORY] = media
+        }
     }
 
     suspend fun setProactiveChance(percent: Int) {
@@ -1346,8 +1280,8 @@ class SettingsStore(private val context: Context) {
         val COMPACT_BY_COUNT = booleanPreferencesKey("compact_by_count")
         val COMPACT_COUNT = intPreferencesKey("compact_count")
         val COMPACT_RULES = stringPreferencesKey("compact_rules")
-        val COMPACT_LARGE_EXEMPT = booleanPreferencesKey("compact_large_window_exempt")
-        val COMPACT_RESERVE_OUTPUT = booleanPreferencesKey("compact_reserve_output")
+        val IMAGE_HISTORY = intPreferencesKey("image_history_turns")
+        val MEDIA_HISTORY = intPreferencesKey("media_history_turns")
         val COMPACT_CHUNKED = booleanPreferencesKey("compact_chunked")
         val PROACTIVE_CHANCE = intPreferencesKey("proactive_chance")
         val PROACTIVE_IDLE = intPreferencesKey("proactive_idle")

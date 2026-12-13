@@ -1,51 +1,67 @@
 package com.simplechat.app.ui.chat
 
+import com.simplechat.app.data.HistoryRetention
 import com.simplechat.app.db.CompactionEntity
 
 /**
- * 从**活跃路径**与压缩状态算出实际发出去的消息序列。
- *
- * 刻意抽成纯函数：这一层错了只会表现为"模型答非所问"，从现象上几乎不可能定位。
- *
- * 路径本身已经有序（`MessageTree.activePath` 走出来的），所以这里只做筛选：
- *
- * 1. 跳过流式未定稿的，以及**既没有正文、也没有附件**的
- * 2. 被压缩覆盖的跳过 —— 摘要里已经有它们了
- * 3. **首条必须是 user** —— 以 assistant 开头等于"一个没有问题的回答"
+ * The same check must guard both dropping history and injecting a recap. Old versions could
+ * put an anchor on the unanswered user prompt. Replaying that recap loses its later answer,
+ * so in that case prefer the intact local history until the next successful summary.
  */
+internal fun CompactionEntity.onPath(path: List<UiMessage>): Boolean =
+    summary.isNotBlank() && path.any {
+        it.id == throughMessageId && it.role == MessageRole.ASSISTANT && !it.streaming
+    }
+
+internal fun List<CompactionEntity>.latestOnPath(path: List<UiMessage>): CompactionEntity? =
+    filter { it.onPath(path) }.maxByOrNull { it.updatedAt }
+
+/** Resolve the anchor in the original list, BEFORE filtering empty or streaming rows. */
 internal fun orderedOutgoingMessages(
     path: List<UiMessage>,
     compaction: CompactionEntity?,
 ): List<UiMessage> {
-    // 摘要覆盖到路径上的哪一条；找不到说明摘要是别的分支留下的，直接忽略
-    val coveredIndex = compaction
-        ?.let { c -> path.indexOfFirst { it.id == c.throughMessageId } }
-        ?: -1
-
-    val filtered = path
-        .filter { it.status != MessageStatus.STREAMING }
-        /*
-         * ⚠️ 判据是"有没有东西可发"，不是"正文是否非空"。
-         *
-         * 只挂了附件、没打字的用户消息（"你看看这个"的最自然写法）正文是空的 ——
-         * 只按 content 判会被整条丢掉，请求里只剩下一串 assistant，
-         * 服务端直接回 `Empty input messages`。
-         */
+    val cut = compaction?.takeIf { it.onPath(path) }
+        ?.let { active -> path.indexOfFirst { it.id == active.throughMessageId } } ?: -1
+    return path.asSequence()
+        .drop(cut + 1)
+        .filter { !it.streaming }
         .filter {
             it.content.isNotBlank() || it.attachments.isNotEmpty() ||
-                /*
-                 * 正文为空但动过手的 assistant 轮次必须留下：被用户中途停止时
-                 * 成果全在 toolCalls 里，丢掉就是"AI 失忆"（正文由
-                 * `outgoingAssistantText` 补成一段过程纪要）。
-                 */
                 (it.role == MessageRole.ASSISTANT && it.toolCalls.isNotEmpty())
         }
-        .filterIndexed { index, _ -> coveredIndex < 0 || index > coveredIndex }
+        .dropWhile { it.role != MessageRole.USER }
+        .toList()
+}
 
-    val firstUser = filtered.indexOfFirst { it.role == MessageRole.USER }
-    return when {
-        firstUser < 0 -> emptyList()
-        firstUser == 0 -> filtered
-        else -> filtered.drop(firstUser)
+/**
+ * Only trim history sent to the model. Text and arbitrary workspace files are never dropped.
+ * A trailing user message is the current question, not part of the retention allowance.
+ */
+internal fun List<UiMessage>.retainMedia(
+    limits: HistoryRetention,
+    english: Boolean,
+): List<UiMessage> {
+    val current = lastIndex.takeIf { lastOrNull()?.role == MessageRole.USER }
+    var historical = count { it.role == MessageRole.USER } - if (current != null) 1 else 0
+    return mapIndexed { index, message ->
+        if (index == current) return@mapIndexed message
+        if (message.role == MessageRole.USER) historical--
+        if (message.attachments.isEmpty()) return@mapIndexed message
+        val kept = message.attachments.filter { attachment ->
+            when {
+                attachment.isImage -> historical < limits.imageTurns
+                attachment.isFile && (attachment.mime.startsWith("audio/", ignoreCase = true) ||
+                    attachment.mime.startsWith("video/", ignoreCase = true)) -> historical < limits.mediaTurns
+                else -> true
+            }
+        }
+        if (kept.size == message.attachments.size) return@mapIndexed message
+        val content = when {
+            message.content.isNotBlank() || kept.isNotEmpty() -> message.content
+            message.attachments.any { it.isImage } -> if (english) "[Image omitted]" else "[已省略图片]"
+            else -> if (english) "[Media omitted]" else "[已省略音视频]"
+        }
+        message.copy(attachments = kept, content = content)
     }
 }
