@@ -117,7 +117,7 @@ object Mentions {
         refs.forEach { ref ->
             when (ref.kind) {
                 MentionKind.SKILL -> {
-                    val skill = skills.firstOrNull { it.id == ref.key }
+                    val skill = skills.firstOrNull { it.id == ref.key && it.enabled }
                     if (skill != null) {
                         lines += "- 技能「${skill.name}」（id=${skill.id}）：用户点名要用它。" +
                             "先调用 read_skill(id=\"${skill.id}\") 读它的完整说明，再按里面的步骤做。"

@@ -46,10 +46,12 @@ import androidx.compose.ui.unit.sp
 import com.simplechat.app.App
 import com.simplechat.app.R
 import com.simplechat.app.data.Res
+import com.simplechat.app.data.userMessage
 import com.simplechat.app.data.StoredSettings
 import com.simplechat.app.skill.BuiltinSkills
 import com.simplechat.app.skill.Skill
 import com.simplechat.app.skill.SkillStore
+import com.simplechat.app.skill.SkillPackage
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.AppSlider
 import com.simplechat.app.ui.common.AppSwitch
@@ -83,6 +85,10 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
     var message by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<Skill?>(null) }
     var tuning by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<SkillPackage?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(message) { if (message != null) scroll.scrollTo(0) }
 
     val store = remember { (context.applicationContext as App).container.settingsStore }
     var stored by remember { mutableStateOf(StoredSettings()) }
@@ -91,23 +97,18 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
         store.flow.collect { stored = it }
     }
 
-    val pickZip = rememberLauncherForActivityResult(
+    val pickFile = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        reading = true
+        message = null
         scope.launch {
-            val bytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            if (bytes == null) {
-                message = Res.get(R.string.error_read_failed_short)
-                return@launch
-            }
-            val result = SkillStore.installZip(bytes)
-            message = result.fold(
-                onSuccess = { ids -> Res.get(R.string.skills_installed, ids.size) },
-                onFailure = { it.message ?: Res.get(R.string.error_install_failed_short) },
+            SkillStore.preview { context.contentResolver.openInputStream(uri) }.fold(
+                onSuccess = { review = it },
+                onFailure = { message = it.userMessage() },
             )
+            reading = false
         }
     }
 
@@ -137,7 +138,7 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             message?.let {
@@ -166,7 +167,9 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
                             skill = skill,
                             hasTuning = skill.id == BuiltinSkills.Proactive,
                             onToggle = { enabled ->
-                                scope.launch { SkillStore.setEnabled(skill.id, enabled) }
+                                scope.launch {
+                                    SkillStore.setEnabled(skill.id, enabled).onFailure { message = it.userMessage() }
+                                }
                             },
                             onOpen = { detail = skill },
                             onTune = { tuning = true },
@@ -188,8 +191,12 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
                 SkillDivider()
                 ActionRow(
                     icon = AppIcons.Upload,
-                    label = Res.get(R.string.skills_install_zip),
-                    onClick = { pickZip.launch(arrayOf("application/zip", "application/octet-stream")) },
+                    label = Res.get(if (reading) R.string.plugin_reading else R.string.plugin_import),
+                    onClick = {
+                        if (!reading) pickFile.launch(
+                            arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "text/markdown", "text/plain"),
+                        )
+                    },
                 )
 
             }
@@ -198,6 +205,14 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
             SettingsHint(text = Res.get(R.string.skills_footer_hint))
             Spacer(Modifier.size(24.dp))
         }
+    }
+
+    review?.let { pkg ->
+        SkillReviewDialog(
+            pkg = pkg,
+            onDismiss = { review = null },
+            onFinished = { review = null; message = it },
+        )
     }
 
     detail?.let { skill ->
@@ -210,7 +225,7 @@ fun SkillsScreen(onBack: () -> Unit, onOpenMarket: () -> Unit = {}) {
             },
             onDelete = {
                 detail = null
-                scope.launch { SkillStore.delete(skill.id) }
+                scope.launch { SkillStore.delete(skill.id).onFailure { message = it.userMessage() } }
             },
             onExport = {
                 val id = skill.id
@@ -404,12 +419,13 @@ private fun SkillDetailDialog(
                     )
                 }
             }
-            Text(
-                text = skill.description.ifBlank { Res.get(R.string.skill_no_desc) },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                color = colors.processText,
-                modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
-            )
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(skill.id, style = MaterialTheme.typography.labelSmall, color = colors.placeholder)
+                SkillManifestDetails(skill.manifest, skill.hasScripts)
+            }
             if (hasTuning) {
                 Row(
                     modifier = Modifier

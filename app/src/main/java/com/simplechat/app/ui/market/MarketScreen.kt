@@ -2,7 +2,6 @@ package com.simplechat.app.ui.market
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,19 +37,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.simplechat.app.R
 import com.simplechat.app.data.Res
+import com.simplechat.app.data.userMessage
 import com.simplechat.app.market.Market
 import com.simplechat.app.market.MarketPlugin
+import com.simplechat.app.skill.Skill
+import com.simplechat.app.skill.SkillPackage
 import com.simplechat.app.skill.SkillStore
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.CapsuleButton
 import com.simplechat.app.ui.settings.SettingsBarAction
-import com.simplechat.app.ui.settings.SettingsDialogActions
-import com.simplechat.app.ui.settings.SettingsDialogFrame
+import com.simplechat.app.ui.settings.SettingsField
 import com.simplechat.app.ui.settings.SettingsDimens
 import com.simplechat.app.ui.settings.SettingsEmptyState
 import com.simplechat.app.ui.settings.SettingsHint
 import com.simplechat.app.ui.settings.SettingsInputDialog
 import com.simplechat.app.ui.settings.SettingsTopBar
+import com.simplechat.app.ui.skills.SkillReviewDialog
 import com.simplechat.app.ui.theme.LocalChatColors
 import kotlinx.coroutines.launch
 
@@ -81,7 +83,12 @@ fun MarketScreen(onBack: () -> Unit) {
     var editingSource by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
 
-    val installedIds = remember(skills) { skills.map { it.id }.toSet() }
+    var review by remember { mutableStateOf<SkillPackage?>(null) }
+    var query by remember { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    LaunchedEffect(note) { if (note != null) scroll.scrollTo(0) }
+    val installed = remember(skills) { skills.associateBy { it.id } }
+    val visible = remember(plugins, query) { plugins.filter { it.matches(query) } }
 
     suspend fun load() {
         loading = true
@@ -95,7 +102,7 @@ fun MarketScreen(onBack: () -> Unit) {
             onFailure = { failure ->
                 plugins = emptyList()
                 stale = false
-                error = failure.message ?: Res.get(R.string.market_load_failed_short)
+                error = failure.userMessage()
             },
         )
         loading = false
@@ -127,7 +134,7 @@ fun MarketScreen(onBack: () -> Unit) {
                 SettingsBarAction(
                     icon = AppIcons.Refresh,
                     contentDescription = Res.get(R.string.market_refresh),
-                    enabled = !loading,
+                    enabled = !loading && busy == null,
                     onClick = { scope.launch { load() } },
                 )
             },
@@ -136,7 +143,7 @@ fun MarketScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = SettingsDimens.ScreenPadding, vertical = 8.dp),
         ) {
             note?.let {
@@ -158,7 +165,7 @@ fun MarketScreen(onBack: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { editingSource = true }
+                        .clickable(enabled = !loading && busy == null) { editingSource = true }
                         .padding(
                             horizontal = SettingsDimens.RowPadH,
                             vertical = SettingsDimens.RowPadV,
@@ -194,7 +201,15 @@ fun MarketScreen(onBack: () -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            if (plugins.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                SettingsField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = Res.get(R.string.plugin_search),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
 
             Column(
                 modifier = Modifier
@@ -215,7 +230,13 @@ fun MarketScreen(onBack: () -> Unit) {
                         body = error ?: Res.get(R.string.market_empty_body),
                     )
 
-                    else -> plugins.forEachIndexed { index, plugin ->
+                    visible.isEmpty() -> SettingsEmptyState(
+                        icon = AppIcons.Puzzle,
+                        title = Res.get(R.string.plugin_no_matches),
+                        body = Res.get(R.string.plugin_search_hint),
+                    )
+
+                    else -> visible.forEachIndexed { index, plugin ->
                         if (index > 0) {
                             Box(
                                 Modifier
@@ -227,23 +248,17 @@ fun MarketScreen(onBack: () -> Unit) {
                         }
                         PluginRow(
                             plugin = plugin,
-                            installed = plugin.id in installedIds,
+                            installed = installed[plugin.id],
+                            enabled = !loading && busy == null,
                             busy = busy == plugin.id,
                             onInstall = {
                                 if (busy != null) return@PluginRow
                                 busy = plugin.id
                                 note = null
                                 scope.launch {
-                                    Market.install(plugin).fold(
-                                        onSuccess = {
-                                            note = Res.get(R.string.market_install_done, plugin.displayName)
-                                        },
-                                        onFailure = {
-                                            note = Res.get(
-                                                R.string.market_install_failed,
-                                                it.message ?: Res.get(R.string.market_install_failed_short),
-                                            )
-                                        },
+                                    Market.preview(plugin).fold(
+                                        onSuccess = { review = it },
+                                        onFailure = { note = it.userMessage() },
                                     )
                                     busy = null
                                 }
@@ -254,9 +269,17 @@ fun MarketScreen(onBack: () -> Unit) {
             }
 
             Spacer(Modifier.height(10.dp))
-            SettingsHint(text = Res.get(R.string.market_footer))
+            SettingsHint(text = Res.get(R.string.plugin_market_footer))
             Spacer(Modifier.size(24.dp))
         }
+    }
+
+    review?.let { pkg ->
+        SkillReviewDialog(
+            pkg = pkg,
+            onDismiss = { review = null },
+            onFinished = { review = null; note = it },
+        )
     }
 
     if (editingSource) {
@@ -271,8 +294,14 @@ fun MarketScreen(onBack: () -> Unit) {
             onDismiss = { editingSource = false },
             onConfirm = { value ->
                 editingSource = false
-                Market.setSource(value)
-                scope.launch { load() }
+                if (Market.setSource(value)) {
+                    note = null
+                    query = ""
+                    plugins = emptyList()
+                    scope.launch { load() }
+                } else {
+                    note = Res.get(R.string.plugin_invalid_url)
+                }
             },
         )
     }
@@ -282,11 +311,13 @@ fun MarketScreen(onBack: () -> Unit) {
 @Composable
 private fun PluginRow(
     plugin: MarketPlugin,
-    installed: Boolean,
+    installed: Skill?,
+    enabled: Boolean,
     busy: Boolean,
     onInstall: () -> Unit,
 ) {
     val colors = LocalChatColors.current
+    val blocker = plugin.blocker()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -332,7 +363,8 @@ private fun PluginRow(
                 )
             }
             val meta = listOfNotNull(
-                plugin.author.takeIf { it.isNotBlank() }?.let { "by $it" },
+                plugin.author.takeIf { it.isNotBlank() },
+                if (blocker == null) hostOf(plugin.url) else null,
                 plugin.tags.take(3).joinToString(" · ").takeIf { it.isNotBlank() },
             ).joinToString("　")
             if (meta.isNotBlank()) {
@@ -345,28 +377,35 @@ private fun PluginRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (installed != null) {
+                Text(
+                    text = listOf(Res.get(R.string.market_installed), installed.version)
+                        .filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.processText,
+                )
+            }
+            if (blocker != null) {
+                Text(
+                    text = blocker.resolve(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.processText,
+                )
+            }
         }
-        Spacer(Modifier.width(10.dp))
-        when {
-            !plugin.installable -> Text(
-                text = Res.get(R.string.market_unsupported),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.placeholder,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-
-            installed -> Text(
-                text = Res.get(R.string.market_installed),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.placeholder,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-
-            else -> CapsuleButton(
-                text = if (busy) Res.get(R.string.market_installing) else Res.get(R.string.market_install),
+        if (blocker == null) {
+            Spacer(Modifier.width(10.dp))
+            CapsuleButton(
+                text = Res.get(
+                    when {
+                        busy -> R.string.plugin_reading
+                        installed != null -> R.string.plugin_compare
+                        else -> R.string.plugin_preview
+                    },
+                ),
                 onClick = onInstall,
-                enabled = !busy,
-                selected = true,
+                enabled = enabled,
+                selected = installed == null,
             )
         }
     }

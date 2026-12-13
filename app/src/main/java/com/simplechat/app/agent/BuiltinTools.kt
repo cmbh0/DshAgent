@@ -547,27 +547,21 @@ object BuiltinTools {
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
             val id = args.str("id") ?: return ToolOutcome.fail("缺少 id")
-            val base = runCatching { SkillStore.rootDir().canonicalFile }.getOrElse {
-                return ToolOutcome.fail("技能目录不可用")
-            }
-            val dir = File(base, id).canonicalFile
-            if (!dir.path.startsWith(base.path + File.separator)) return ToolOutcome.fail("技能 id 不合法")
-            if (!dir.isDirectory) return ToolOutcome.fail("没有这个技能：$id")
             val relative = args.str("file")?.trim()?.trimStart('/').orEmpty()
-            val target = if (relative.isEmpty()) {
-                File(dir, "SKILL.md").takeIf { it.isFile } ?: File(dir, "skill.md")
-            } else {
-                File(dir, relative).canonicalFile.also { file ->
-                    if (!file.path.startsWith(dir.path + File.separator)) {
-                        return ToolOutcome.fail("文件越界：$relative")
-                    }
+            return SkillStore.withEnabled(id) { dir ->
+                val file = if (relative.isEmpty()) {
+                    File(dir, "SKILL.md").takeIf { it.isFile } ?: File(dir, "skill.md")
+                } else File(dir, relative)
+                val target = file.canonicalFile
+                if (!target.path.startsWith(dir.canonicalPath + File.separator)) {
+                    return@withEnabled ToolOutcome.fail("文件越界：$relative")
                 }
-            }
-            if (!target.isFile) return ToolOutcome.fail("技能里没有这个文件：${relative.ifEmpty { "SKILL.md" }}")
-            if (target.length() > MaxReadBytes) return ToolOutcome.fail("文件过大（${target.length() / 1024} KB）")
-            val text = withContext(Dispatchers.IO) { runCatching { target.readText() }.getOrNull() }
-                ?: return ToolOutcome.fail("读取失败")
-            return ToolOutcome.ok("${id}/${target.name}\n$text")
+                if (!target.isFile) return@withEnabled ToolOutcome.fail("技能里没有这个文件：${relative.ifEmpty { "SKILL.md" }}")
+                if (target.length() > MaxReadBytes) return@withEnabled ToolOutcome.fail("文件过大（${target.length() / 1024} KB）")
+                val text = runCatching { target.readText() }.getOrNull()
+                    ?: return@withEnabled ToolOutcome.fail("读取失败")
+                ToolOutcome.ok("$id/${target.name}\n$text")
+            } ?: ToolOutcome.fail("技能不存在或未启用：$id")
         }
     }
 

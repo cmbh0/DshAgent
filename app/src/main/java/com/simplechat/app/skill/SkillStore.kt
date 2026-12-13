@@ -1,9 +1,15 @@
 package com.simplechat.app.skill
 
+import com.simplechat.app.R
+import com.simplechat.app.agent.Workspace
+import com.simplechat.app.data.AppTextException
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,9 +20,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 /**
  * 技能的现场安装与启用。
@@ -27,6 +30,7 @@ import kotlinx.serialization.json.put
  */
 object SkillStore {
 
+    private val lock = Any()
     private const val EnabledFile = ".enabled.json"
 
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
@@ -40,7 +44,7 @@ object SkillStore {
      * 早先挂在 `工作区/..`：一旦用户把工作区绑到 `/sdcard/xxx`，技能就会被写进
      * `/sdcard`，既污染存储，也会在换了工作区之后"技能全丢"。
      */
-    private fun root(): File = File(com.simplechat.app.agent.Workspace.appDir(), "skills")
+    private fun root(): File = File(Workspace.appDir(), "skills")
 
     fun rootDir(): File = root().apply { mkdirs() }
 
@@ -56,83 +60,83 @@ object SkillStore {
     private fun writeEnabled(ids: Set<String>) {
         val file = File(root(), EnabledFile)
         val payload = buildJsonArray { ids.sorted().forEach { add(JsonPrimitive(it)) } }
-        runCatching { file.writeText(json.encodeToString(JsonArray.serializer(), payload)) }
+        val temp = File.createTempFile(".enabled-", ".tmp", rootDir())
+        try {
+            temp.writeText(json.encodeToString(JsonArray.serializer(), payload))
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
+        }
     }
 
     /** 重新扫描磁盘。安装 / 删除 / 外部改动之后调一次。 */
-    suspend fun refresh() = withContext(Dispatchers.IO) {
+    suspend fun refresh() = withContext(Dispatchers.IO) { synchronized(lock) { reload() } }
+
+    private fun reload() {
         val enabled = enabledIds()
         val list = rootDir().listFiles()
-            ?.filter { it.isDirectory }
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
             ?.mapNotNull { dir -> SkillParser.parse(dir.name, dir, dir.name in enabled) }
             ?.sortedBy { it.name.lowercase() }
             .orEmpty()
         _skills.value = list
     }
 
-    suspend fun setEnabled(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+    private suspend fun <T> change(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            runCatching {
+                try {
+                    block()
+                } catch (_: IOException) {
+                    throw AppTextException(R.string.plugin_write_failed)
+                } finally {
+                    reload()
+                }
+            }
+        }
+    }
+
+    suspend fun setEnabled(id: String, enabled: Boolean): Result<Unit> = change {
         val ids = enabledIds().toMutableSet()
         if (enabled) ids += id else ids -= id
         writeEnabled(ids)
-        refresh()
     }
 
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        val dir = File(root(), id)
-        if (dir.canonicalPath.startsWith(root().canonicalPath) && dir.isDirectory) {
-            dir.deleteRecursively()
+    suspend fun delete(id: String): Result<Unit> = change {
+        val dir = _skills.value.firstOrNull { it.id == id }?.dir ?: return@change
+        writeEnabled(enabledIds() - id)
+        if (!dir.deleteRecursively()) throw AppTextException(R.string.plugin_write_failed)
+    }
+
+    /** 读取和换包共用一把锁，不能沿用旧版的启用状态读到尚未批准的新版。 */
+    internal suspend fun <T> withEnabled(id: String, block: (File) -> T): T? = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            _skills.value.firstOrNull { it.enabled && it.id == id }?.dir?.let(block)
         }
-        val ids = enabledIds().toMutableSet().apply { remove(id) }
-        writeEnabled(ids)
-        refresh()
     }
 
-    /**
-     * 从 zip 安装。压缩包里可以有多个技能目录（例如一次装一整套）。
-     *
-     * 安全点：解压时逐个校验目标路径，防止 `../` 逃逸（zip 里带这种条目是
-     * 常见的恶意写法，不校验就等于给了任意写权限）。
-     */
-    suspend fun installZip(bytes: ByteArray): Result<List<String>> = withContext(Dispatchers.IO) {
+    /** 本地文件和市场共用同一份校验与预览。打开文件、读流、解压均不占主线程。 */
+    internal suspend fun preview(open: () -> InputStream?): Result<SkillPackage> = withContext(Dispatchers.IO) {
         runCatching {
-            val installed = mutableListOf<String>()
-            val base = rootDir().canonicalFile
-            ZipInputStream(bytes.inputStream()).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name.replace('\\', '/')
-                    if (!entry.isDirectory && name.endsWith(".md", ignoreCase = true)) {
-                        // 只解压 Markdown 与脚本 / 模板，跳过二进制（体积与安全都划不来）
-                        val target = File(base, name).canonicalFile
-                        if (!target.path.startsWith(base.path + File.separator)) {
-                            throw SecurityException("压缩包含非法路径：$name")
-                        }
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { out -> zip.copyTo(out) }
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
-            }
-            // 找出所有含 SKILL.md 的目录，作为技能根
-            base.listFiles()?.forEach { top ->
-                val candidates = if (top.isDirectory) listOf(top) + top.listFiles().orEmpty().filter { it.isDirectory } else emptyList()
-                candidates.forEach { dir ->
-                    if (File(dir, "SKILL.md").isFile || File(dir, "skill.md").isFile) {
-                        // 只装一层：如果顶层目录本身含 SKILL.md，就不再看子目录
-                        if (dir != top || File(top, "SKILL.md").isFile) installed += dir.name
-                    }
-                }
-            }
-            refresh()
-            installed.distinct()
+            val bytes = try {
+                open()?.use { it.readLimited(SkillPackage.MaxBytes) }
+            } catch (_: IOException) {
+                null
+            } ?: throw AppTextException(R.string.error_read_failed_short)
+            SkillPackage.inspect(bytes, Workspace.appDir(), allowMarkdown = true)
         }
     }
+
+    internal suspend fun install(pkg: SkillPackage, confirmedReplacements: Set<String>): Result<List<String>> =
+        change {
+            val before = enabledIds()
+            pkg.install(rootDir(), confirmedReplacements, before, ::writeEnabled)
+        }
 
     /**
      * 把一个技能打包成**可以直接再导入**的 zip。
      *
-     * 结构必须与 [installZip] 认的形态一致：压缩包顶层就是 `<id>/SKILL.md`。
+     * 结构必须与 [SkillPackage.inspect] 认的形态一致：压缩包顶层就是 `<id>/SKILL.md`。
      * 只导出 SKILL.md 是不够的 —— 相当一部分技能带脚本 / 模板 / 参考资料，
      * 缺了它们，导出去的是一份"能看不能用"的说明书。
      *
@@ -141,9 +145,11 @@ object SkillStore {
      */
     suspend fun exportZip(id: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(rootDir(), id)
-            require(dir.isDirectory) { "技能不存在：$id" }
-            val files = dir.walkTopDown().filter { it.isFile }.sortedBy { it.absolutePath }.toList()
+            val dir = _skills.value.firstOrNull { it.id == id }?.dir ?: error("技能不存在：$id")
+            val files = dir.walkTopDown()
+                .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
+                .sortedBy { it.absolutePath }.toList()
             require(files.isNotEmpty()) { "技能目录是空的" }
 
             val out = ByteArrayOutputStream()

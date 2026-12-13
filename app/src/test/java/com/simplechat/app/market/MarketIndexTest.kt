@@ -1,5 +1,10 @@
 package com.simplechat.app.market
 
+import com.simplechat.app.R
+import com.simplechat.app.data.AppTextException
+import java.io.File
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -82,5 +87,35 @@ class MarketIndexTest {
         assertFalse(http.installable)
         assertFalse(mcp.installable)
         assertTrue(ok.installable)
+    }
+
+    @Test
+    fun mixedEntriesParseIndependentlyAndUnknownSchemaFailsClearly() {
+        val list = Market.parse("""{"plugins":[{},null,{"id":"broken","name":{}},{"id":"ok","name":"Valid","tags":["Review"],"extra":1}]}""")
+        assertEquals(listOf("ok"), list.map { it.id })
+        assertTrue(list.single().matches(" review "))
+        assertFalse(list.single().matches("missing"))
+        val error = assertThrows(AppTextException::class.java) {
+            Market.parseIndex("""{"schema":2,"plugins":[{"id":"ok","name":"Valid"}]}""")
+        }
+        assertEquals(R.string.plugin_index_schema, error.text.resId)
+    }
+
+    @Test
+    fun compatibilityErrorsExplainHowToProceed() {
+        val entry = MarketPlugin("ok", "Valid", url = "https://example.org/skill.zip")
+        assertEquals(R.string.plugin_update_app, entry.copy(minVersionCode = 100).blocker(90)?.resId)
+        assertEquals(R.string.plugin_invalid_hash, entry.copy(sha256 = "not-a-hash").blocker()?.resId)
+        assertEquals(R.string.plugin_builtin, entry.copy(id = "browser").blocker()?.resId)
+        assertEquals(R.string.plugin_mcp_setup, entry.copy(kind = "mcp").blocker()?.resId)
+        assertTrue(entry.copy(sha256 = "a0".repeat(32)).installable)
+        assertFalse(entry.copy(url = "https://").installable)
+        assertFalse(entry.copy(url = "https://user@example.org/file.zip").installable)
+    }
+
+    @Test
+    fun cacheIsScopedToTheEntireIndexUrl() {
+        val root = File("market-test")
+        assertNotEquals(Market.cacheFile(root, "https://x/a.json"), Market.cacheFile(root, "https://x/b.json"))
     }
 }

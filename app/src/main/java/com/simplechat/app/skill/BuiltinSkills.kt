@@ -25,6 +25,9 @@ object BuiltinSkills {
     /** 主动消息：用户长时间不开口时，AI 自己找话说。 */
     const val Proactive = "proactive"
 
+    /** 这些 id 与本机功能开关绑定，不能由第三方包注册或覆盖。 */
+    internal fun reserved(id: String): Boolean = id.lowercase() in setOf(Browser, Timestamp, Proactive)
+
     /** 已经播种过哪些内置技能。放在技能目录里，跟着技能一起搬迁。 */
     private const val SeedFile = ".seeded"
 
