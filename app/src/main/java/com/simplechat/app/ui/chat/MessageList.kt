@@ -2,6 +2,7 @@ package com.simplechat.app.ui.chat
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -186,7 +187,7 @@ fun MessageList(
      * 只给 AI 回复 —— 用户消息那行没有操作栏（本来就刻意不放图标），
      * 而且它的点击已经是「编辑」，没有余量再挂一个手势。
      */
-    var peekedId by remember { mutableStateOf<String?>(null) }
+    var peekedId by remember(listState) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
@@ -263,36 +264,17 @@ fun MessageList(
             contentType = { _, m -> m.role },
         ) { index, message ->
             Column(
-                /*
-                 * 条目级过渡：新消息淡入、删除淡出、位置变化带位移。
-                 *
-                 * 没有这一层时，发出去的瞬间新气泡"啪"地插进来，上面所有
-                 * 内容一次性弹高；删除则是整屏瞬间塌陷。`animateItem` 只对
-                 * **位置与进出**做插值，不碰条目内部的高度变化 —— 流式那条
-                 * 消息照旧是连续长高，不会被它拖慢。
-                 *
-                 * 分界线也在这层里面：压缩完成那一瞬间它从一行变两行，
-                 * 高度变化跟着条目一起插值，而不是把下面所有消息顶一下。
-                 *
-                 * ⚠️ **换会话期间不挂**（[animateItems] = false），否则会出重影：
-                 *
-                 * 换会话是「整份列表换成另一份」。在 `animateItem` 眼里，这是
-                 * 「屏上这几条全被删了 + 又新增了几条」：
-                 * - 被删的那几条（上一个会话的）**留在原地淡出**约 0.3 秒 ——
-                 *   它们是画在列表之上的一层残影，**不跟着滚动**；
-                 * - 新来的那几条同时淡入；之后几帧文字排版把高度撑开，下面的条目
-                 *   又被「位移动画」拖着慢慢归位，中途和上一条**叠在一起**。
-                 *
-                 * 平时这些都盖在换会话的那次溶解底下，只露出一点尾巴。但这时只要
-                 * 键盘一弹（列表整体上移去让位），残影不动、正文在动，两层字错开，
-                 * 就是肉眼可见的重影。
-                 *
-                 * 不挂这个修饰符 = 这段时间里条目没有任何过渡：旧的直接消失、
-                 * 新的直接就位。整个过程本来就罩在溶解里，不需要第二层动画。
-                 */
+                // 只淡入新消息。旧图层若在换话题、弹键盘或切分支后继续淡出，
+                // 会停在旧坐标上；布局位移插值也会把相邻消息叠在一起。
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (animateItems) Modifier.animateItem() else Modifier),
+                    .then(
+                        if (animateItems) Modifier.animateItem(
+                            fadeInSpec = tween(140),
+                            placementSpec = null,
+                            fadeOutSpec = null,
+                        ) else Modifier,
+                    ),
             ) {
                 MessageRow(
                     message = message,
@@ -381,6 +363,7 @@ private fun MessageRow(
     var menuOpen by remember { mutableStateOf(false) }
     /** 这条回复是否处于"选中复制"模式（见菜单里的同名项）。 */
     var selecting by remember(message.id) { mutableStateOf(false) }
+    BackHandler(enabled = selecting) { selecting = false }
     val isUser = message.role == MessageRole.USER
     // 流式未结束时不对这条给出编辑/删除入口，避免和落库打架
     val actionable = !message.streaming
@@ -395,22 +378,29 @@ private fun MessageRow(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
             touchPoint = pressPosition(),
+            bouncy = true,
+            focusable = true,
         ) {
-            AppMenuItem(stringResource(R.string.action_copy), AppIcons.Copy) {
-                menuOpen = false
-                onCopy()
-            }
-            if (!isUser) {
-                /*
-                 * 部分选中复制：进入"可选"状态，正文交给 SelectionContainer。
-                 *
-                 * 不在菜单里直接复制：用户要的往往是回复里**一段**代码或一句话，
-                 * 先复制全文再让他去别处删，比多一步麻烦得多。
-                 */
+            if (message.content.isNotBlank()) {
+                AppMenuItem(stringResource(R.string.action_copy), AppIcons.Copy) {
+                    menuOpen = false
+                    onCopy()
+                }
                 AppMenuItem(stringResource(R.string.msg_select_copy), AppIcons.ListChecks) {
                     menuOpen = false
                     selecting = true
+                    onFoldToggle()
                 }
+            }
+            AppMenuItem(stringResource(R.string.action_edit), AppIcons.Edit) {
+                menuOpen = false
+                onEdit()
+            }
+            AppMenuItem(stringResource(R.string.msg_fork_from_here), AppIcons.MessageSquarePlus) {
+                menuOpen = false
+                onFork()
+            }
+            if (!isUser) {
                 AppMenuItem(stringResource(R.string.msg_regenerate), AppIcons.Refresh) {
                     menuOpen = false
                     onRegenerate()
@@ -434,10 +424,6 @@ private fun MessageRow(
                     }
                 }
             }
-            AppMenuItem(stringResource(R.string.action_edit), AppIcons.Edit) {
-                menuOpen = false
-                onEdit()
-            }
             // 危险操作固定分隔 —— 不随「有几个版本」这类数据变化
             AppMenuDivider()
             AppMenuItem(stringResource(R.string.action_delete), AppIcons.Trash, destructive = true) {
@@ -451,7 +437,10 @@ private fun MessageRow(
         when (message.role) {
             MessageRole.USER -> UserBubble(
                 message = message,
-                interactive = actionable,
+                interactive = actionable && !selecting,
+                highlighted = menuOpen,
+                selecting = selecting,
+                onExitSelect = { selecting = false },
                 // 点一下就进「修改输入」（对齐官方入口习惯）
                 onClick = onEdit,
                 onLongClick = { menuOpen = true },
@@ -463,7 +452,8 @@ private fun MessageRow(
 
             MessageRole.ASSISTANT -> AssistantBlock(
                 message = message,
-                interactive = actionable,
+                interactive = actionable && !selecting,
+                highlighted = menuOpen,
                 selecting = selecting,
                 onExitSelect = { selecting = false },
                 autoCollapseThinking = autoCollapseThinking,
@@ -537,20 +527,16 @@ private fun MessageRow(
     }
 }
 
-/**
- * 用户消息：右对齐浅蓝气泡，黑字。最大宽度约屏宽 82%。
- *
- * 交互（点击进编辑 / 长按出菜单）挂在**气泡自己**身上，且 `clip` 在
- * `combinedClickable` **之前** —— 水波纹才会被裁成气泡的形状。
- * 之前把点击挂在整行 `fillMaxWidth()` 的 Box 上，水波纹横贯全屏，
- * 和气泡形状完全对不上。
- */
+/** 用户气泡：短按编辑，长按打开操作菜单。选择文字期间不抢长按。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun UserBubble(
     message: UiMessage,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
+    highlighted: Boolean = false,
+    selecting: Boolean = false,
+    onExitSelect: () -> Unit = {},
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
     onOpenImage: (Attachment) -> Unit = {},
@@ -640,12 +626,12 @@ fun UserBubble(
                         indication = null,
                         enabled = interactive,
                         onClick = onClick,
-                        onLongClick = onLongClick,
+                        onLongClick = if (selecting) null else onLongClick,
                     )
                     .padding(horizontal = 14.dp, vertical = 11.dp),
             ) {
                 // 按下时的浅色层：垫在正文**下面**，正文颜色不受影响
-                if (pressed) {
+                if (pressed || highlighted) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -653,7 +639,21 @@ fun UserBubble(
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (message.content.isNotBlank()) {
+                    if (selecting) {
+                        // 可选择完整原文，结束时回到原有的折叠状态。
+                        SelectionContainer {
+                            Column {
+                                remember(message.content) { textChunks(message.content) }.forEach { chunk ->
+                                    Text(
+                                        text = chunk,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.onUserBubble,
+                                    )
+                                }
+                            }
+                        }
+                        SelectionDoneBar(onExitSelect)
+                    } else {
                         /*
                          * 超长正文的**两态渲染**（根因与实测见设计文档 §31）：
                          *
@@ -808,17 +808,40 @@ fun UserBubble(
     }
 }
 
-/**
- * AI 消息：左对齐、无气泡，过程面板 + 正文。
- *
- * 长按出菜单，水波纹裁成圆角块（不再是整行矩形）。
- */
+@Composable
+private fun SelectionDoneBar(onExitSelect: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.msg_select_hint),
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalChatColors.current.placeholder,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = stringResource(R.string.msg_select_done),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(SoftShape)
+                .clickable(onClick = onExitSelect)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** AI 消息：左对齐，过程面板与正文共用长按菜单。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AssistantBlock(
     message: UiMessage,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
+    highlighted: Boolean = false,
     /** 正文进入可选状态（长按菜单 →「选中复制」）。 */
     selecting: Boolean = false,
     onExitSelect: () -> Unit = {},
@@ -929,7 +952,7 @@ fun AssistantBlock(
         modifier = modifier
             .fillMaxWidth()
             .background(
-                if (pressed) LocalChatColors.current.fieldBackground else Color.Transparent,
+                if (pressed || highlighted) LocalChatColors.current.fieldBackground else Color.Transparent,
                 SoftShape,
             )
             .then(pressListener)
@@ -942,7 +965,7 @@ fun AssistantBlock(
                  * 选择模式下长按归 `SelectionContainer`：再让父层抢走，
                  * 用户按下去只会看到菜单，永远选不中一个字。
                  */
-                onLongClick = { if (!selecting) onLongClick() },
+                onLongClick = if (selecting) null else onLongClick,
             )
             .padding(2.dp),
     ) {
@@ -1023,28 +1046,7 @@ fun AssistantBlock(
             SelectionContainer {
                 answerBody()
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.msg_select_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LocalChatColors.current.placeholder,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = stringResource(R.string.msg_select_done),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(SoftShape)
-                        .clickable(onClick = onExitSelect)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
+            SelectionDoneBar(onExitSelect)
         } else {
             answerBody()
         }

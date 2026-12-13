@@ -1100,11 +1100,15 @@ fun ConversationSettingsPanelContent(
             Spacer(Modifier.size(12.dp))
         }
 
-        /*
-         * 对话模式切换**暂时撤下**：扮演模式是远期功能，现在把两个选项
-         * 并列摆出来，等于让用户在两件当前不等价的事情之间做选择。
-         * 默认创作模式，`ConversationMode` 与 `SegmentedSwitch` 都保留给以后。
-         */
+        // 模式由历史栏统一切换，这里只解释本次对话使用什么能力。
+        val mode = settings.mode.activeMode
+        PanelSectionTitle(text = mode.title)
+        Text(
+            text = mode.caption,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.placeholder,
+        )
+        Spacer(Modifier.size(16.dp))
 
         /*
          * ── ① 补充提示词 ──────────────────────────────────
@@ -1224,30 +1228,6 @@ fun ConversationSettingsPanelContent(
             disabledHint = stringResource(R.string.input_param_top_p_disabled),
             onValueChange = { onSettingsChange(settings.copy(topP = it)) },
         )
-
-        Spacer(Modifier.size(4.dp))
-        // 快速模式：一个布尔参数，跟滑块同一组，但不需要拖 —— 用开关
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.input_param_fast),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.input_param_fast_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.placeholder,
-                )
-            }
-            AppSwitch(
-                checked = settings.fast,
-                onCheckedChange = { onSettingsChange(settings.copy(fast = it)) },
-            )
-        }
 
         // ── 导出当前对话 ──────────────────────────────────
         Spacer(Modifier.size(16.dp))

@@ -1322,6 +1322,51 @@ private fun RootPage(
         )
     }
 
+    SettingsSectionLabel(stringResource(R.string.settings_group_model))
+
+    SettingsCard {
+        SettingsNavRow(
+            icon = AppIcons.Api,
+            label = stringResource(R.string.settings_api),
+            value = null,
+            onClick = { onOpen(SettingsPage.API) },
+        )
+
+        SettingsNavRow(
+            icon = AppIcons.Scroll,
+            label = stringResource(R.string.settings_presets),
+            // 只显示"建了几条"：用哪几条是每个对话自己的事，设置页不该冒充全局状态
+            value = if (presetCount == 0) {
+                stringResource(R.string.preset_count_empty)
+            } else {
+                stringResource(R.string.preset_count_total, presetCount)
+            },
+            onClick = { onOpen(SettingsPage.PRESETS) },
+        )
+
+        /*
+         * 绘图端点放在「模型与服务」里。
+         *
+         * 它和对话模型是同一类东西 —— 都是"这台机器接了哪些模型服务"，
+         * 只是用途不同。
+         *
+         * ⚠️ 朗读**不**放这儿。它已经在「语音」页里有一整套（音色、通道、
+         * 自定义 API、试听），这里再挂一行「朗读通道」就是同一个设置两个入口：
+         * 从首页点进去的人会以为这是另一处配置，改完发现两边联动，反而更乱。
+         * 朗读的入口只留语音页那一个。
+         */
+        SettingsNavRow(
+            icon = AppIcons.Image,
+            label = stringResource(R.string.image_api_entry),
+            value = if (stored.hasImageApi) {
+                stringResource(R.string.image_api_entry_on, stored.imageApiModel)
+            } else {
+                stringResource(R.string.image_api_entry_off)
+            },
+            onClick = { onOpen(SettingsPage.IMAGE) },
+        )
+    }
+
     SettingsSectionLabel(stringResource(R.string.settings_group_app))
 
     SettingsCard {
@@ -1470,14 +1515,6 @@ private fun RootPage(
                 }
             }
         }
-
-        // 自动折叠思考内容
-        SettingsSwitchRow(
-            icon = AppIcons.ChevronUp,
-            label = stringResource(R.string.settings_auto_collapse),
-            checked = stored.autoCollapseThinking,
-            onCheckedChange = onToggleAutoCollapse,
-        )
     }
 
     SettingsSectionLabel(stringResource(R.string.settings_group_voice))
@@ -1513,6 +1550,14 @@ private fun RootPage(
                 stored.userPersona.lineSequence().first().take(16)
             },
             onClick = onOpenPersona,
+        )
+
+        // 自动折叠思考内容
+        SettingsSwitchRow(
+            icon = AppIcons.ChevronUp,
+            label = stringResource(R.string.settings_auto_collapse),
+            checked = stored.autoCollapseThinking,
+            onCheckedChange = onToggleAutoCollapse,
         )
 
         /*
@@ -1637,51 +1682,6 @@ private fun RootPage(
         )
     }
 
-    SettingsSectionLabel(stringResource(R.string.settings_group_model))
-
-    SettingsCard {
-        SettingsNavRow(
-            icon = AppIcons.Api,
-            label = stringResource(R.string.settings_api),
-            value = null,
-            onClick = { onOpen(SettingsPage.API) },
-        )
-
-        SettingsNavRow(
-            icon = AppIcons.Scroll,
-            label = stringResource(R.string.settings_presets),
-            // 只显示"建了几条"：用哪几条是每个对话自己的事，设置页不该冒充全局状态
-            value = if (presetCount == 0) {
-                stringResource(R.string.preset_count_empty)
-            } else {
-                stringResource(R.string.preset_count_total, presetCount)
-            },
-            onClick = { onOpen(SettingsPage.PRESETS) },
-        )
-
-        /*
-         * 绘图端点放在「模型与服务」里。
-         *
-         * 它和对话模型是同一类东西 —— 都是"这台机器接了哪些模型服务"，
-         * 只是用途不同。
-         *
-         * ⚠️ 朗读**不**放这儿。它已经在「语音」页里有一整套（音色、通道、
-         * 自定义 API、试听），这里再挂一行「朗读通道」就是同一个设置两个入口：
-         * 从首页点进去的人会以为这是另一处配置，改完发现两边联动，反而更乱。
-         * 朗读的入口只留语音页那一个。
-         */
-        SettingsNavRow(
-            icon = AppIcons.Image,
-            label = stringResource(R.string.image_api_entry),
-            value = if (stored.hasImageApi) {
-                stringResource(R.string.image_api_entry_on, stored.imageApiModel)
-            } else {
-                stringResource(R.string.image_api_entry_off)
-            },
-            onClick = { onOpen(SettingsPage.IMAGE) },
-        )
-    }
-
     SettingsSectionLabel(stringResource(R.string.settings_group_about))
 
     SettingsCard {
@@ -1755,6 +1755,7 @@ private fun VoicePage(
             onClick = { langDialog = "stt" },
         )
     }
+    SettingsHint(text = stringResource(R.string.voice_description))
 
     /*
      * 通道：系统 / 官方 / 自定义。

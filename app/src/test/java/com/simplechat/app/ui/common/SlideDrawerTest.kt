@@ -29,6 +29,20 @@ class SlideDrawerTest {
             flingPx = 400f
         }
 
+    @Test
+    fun homeOpensRightwardFromAnywhereWithoutTakingVerticalDrags() {
+        assertTrue(acceptsDrawerDrag(60f, 10f, fromEdge = false, wasOpen = false))
+        assertFalse(acceptsDrawerDrag(-60f, 10f, fromEdge = false, wasOpen = false))
+        assertFalse(acceptsDrawerDrag(10f, 60f, fromEdge = true, wasOpen = false))
+        assertTrue(acceptsDrawerDrag(-60f, 10f, fromEdge = false, wasOpen = true))
+    }
+
+    @Test
+    fun onlyEdgeAcceptsMostlyHorizontalDiagonal() {
+        assertTrue(acceptsDrawerDrag(30f, 25f, fromEdge = true, wasOpen = false))
+        assertFalse(acceptsDrawerDrag(30f, 25f, fromEdge = false, wasOpen = false))
+    }
+
     // ── 松手去留 ──────────────────────────────────────────
 
     @Test

@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1021,7 +1025,7 @@ fun AppMenu(
              */
             focusable = focusable,
             dismissOnClickOutside = true,
-            dismissOnBackPress = false,
+            dismissOnBackPress = focusable,
         ),
     ) {
         Column(
@@ -1084,7 +1088,13 @@ fun AppMenu(
                 .clip(MenuShape)
                 .background(colors.menuBackground)
                 .border(1.dp, colors.outline, MenuShape)
-                // 总上下内边距只有 4dp，之前是 6 + Material 的 8
+                // 长按菜单在横屏和大字体下也能滚到最后的删除项。
+                .then(
+                    if (touchPoint != null) Modifier
+                        .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.72f)
+                        .verticalScroll(rememberScrollState())
+                    else Modifier,
+                )
                 .padding(vertical = 4.dp),
             content = content,
         )
