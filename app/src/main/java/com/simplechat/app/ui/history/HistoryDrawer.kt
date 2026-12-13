@@ -168,7 +168,7 @@ fun HistoryDrawerContent(
                 label = { it.title },
                 icon = { if (it.usesTools) AppIcons.Wrench else AppIcons.MessageSquare },
                 enabled = canSwitchMode,
-                modifier = Modifier.padding(horizontal = DrawerInset),
+                modifier = Modifier.padding(horizontal = DrawerInset).height(46.dp),
             )
             Text(
                 text = if (canSwitchMode) mode.caption else stringResource(R.string.mode_switch_wait),

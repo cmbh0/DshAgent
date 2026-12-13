@@ -54,6 +54,7 @@ import com.simplechat.app.ui.common.AppTextInputDialog
 import com.simplechat.app.ui.common.MotionDurationMs
 import com.simplechat.app.ui.common.MotionEasing
 import com.simplechat.app.ui.common.DrawerSurface
+import com.simplechat.app.ui.common.DrawerWidthFraction
 import com.simplechat.app.ui.common.SlideDrawer
 import com.simplechat.app.ui.common.rememberSlideDrawerState
 import com.simplechat.app.ui.common.screenTransform
@@ -114,14 +115,6 @@ private enum class Route(val depth: Int) {
     /** 本地资料。从抽屉直接进，所以返回目标是聊天而不是设置。 */
     PROFILE(1),
 }
-
-/**
- * 侧边栏平时的宽度（占屏宽）。
- *
- * **0.78** 只是比例上限，实际尺寸在 `SlideDrawer` 里按官方的规矩封顶：
- * 最宽 300dp、右侧至少让出 48dp。所以窄屏上它是 78%，宽屏上停在 300dp。
- */
-private const val DrawerWidthFraction = 0.78f
 
 /**
  * 顶层路由与侧拉抽屉。

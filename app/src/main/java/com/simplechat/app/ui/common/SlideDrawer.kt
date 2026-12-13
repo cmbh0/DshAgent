@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -155,6 +156,17 @@ private val DrawerMaxWidth = 300.dp
 /** 抽屉右侧至少要让出的宽度：官方 `calc(100vw - 48px)` 的 48。 */
 private val DrawerMinGap = 48.dp
 
+internal const val DrawerWidthFraction = 0.78f
+
+/** 先限制常态宽度，再插值至全屏。不能对动画每一帧都封顶，否则平板会在最后一帧跳宽。 */
+internal fun drawerWidthAt(screen: Dp, fraction: Float): Dp {
+    val resting = minOf(screen * DrawerWidthFraction, DrawerMaxWidth, screen - DrawerMinGap)
+        .coerceIn(minOf(200.dp, screen), screen)
+    if (fraction < DrawerWidthFraction) return resting * (fraction / DrawerWidthFraction).coerceAtLeast(0f)
+    val search = ((fraction - DrawerWidthFraction) / (1f - DrawerWidthFraction)).coerceIn(0f, 1f)
+    return resting + (screen - resting) * search
+}
+
 /**
  * 抽屉与聊天页共用同一条接缝。拖动只平移图层，不改变正文或输入框的测量宽度。
  * 收起时不挂载历史列表；滚动位置由外层持有。
@@ -164,7 +176,7 @@ fun SlideDrawer(
     state: SlideDrawerState,
     modifier: Modifier = Modifier,
     /** 展开后的宽度占屏宽的比例。 */
-    widthFraction: Float = 0.78f,
+    widthFraction: Float = DrawerWidthFraction,
     /**
      * 抽屉收起时，在页面**任意位置**向右拖都能把它拉出来。
      *
@@ -180,19 +192,7 @@ fun SlideDrawer(
 
     val colors = LocalChatColors.current
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds().background(colors.sidebar)) {
-        /*
-         * 宽度照官方那条 CSS：`width: 300px; max-width: calc(100vw - 48px)`。
-         *
-         * 比例参数只是上限，真正的尺寸由 300dp 封顶、并且必须给右侧留出
-         * 48dp —— 手机再窄也不会压到"抽屉盖满、看不出底下还有页面"。
-         * 搜索态传 1f，走全宽分支。
-         */
-        val drawerWidth = if (widthFraction >= 0.999f) {
-            maxWidth
-        } else {
-            minOf(maxWidth * widthFraction, DrawerMaxWidth, maxWidth - DrawerMinGap)
-                .coerceAtLeast(200.dp)
-        }
+        val drawerWidth = drawerWidthAt(maxWidth, widthFraction)
         val drawerPx = with(density) { drawerWidth.toPx() }
         val flingPx = with(density) { FlingVelocity.toPx() }
         val visible by remember(state) { derivedStateOf { state.isOpen } }

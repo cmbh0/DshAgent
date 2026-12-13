@@ -1,6 +1,7 @@
 package com.simplechat.app.ui.common
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,14 @@ class SlideDrawerTest {
     fun onlyEdgeAcceptsMostlyHorizontalDiagonal() {
         assertTrue(acceptsDrawerDrag(30f, 25f, fromEdge = true, wasOpen = false))
         assertFalse(acceptsDrawerDrag(30f, 25f, fromEdge = false, wasOpen = false))
+    }
+
+    @Test
+    fun tabletSearchWidensContinuouslyBeyondRestingCap() {
+        assertEquals(300.dp, drawerWidthAt(800.dp, DrawerWidthFraction))
+        assertEquals(550f, drawerWidthAt(800.dp, 0.89f).value, 0.01f)
+        assertEquals(800.dp, drawerWidthAt(800.dp, 1f))
+        assertTrue(drawerWidthAt(180.dp, DrawerWidthFraction) <= 180.dp)
     }
 
     // ── 松手去留 ──────────────────────────────────────────

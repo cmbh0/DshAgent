@@ -87,7 +87,8 @@ fun <T> SegmentedSwitch(
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
 
     // 外部切换选中项时，把指示器滑过去（拖动过程中不干预）
-    LaunchedEffect(selectedIndex, segmentWidthPx) {
+    LaunchedEffect(selectedIndex, segmentWidthPx, enabled) {
+        if (!enabled) dragging = false
         if (segmentWidthPx > 0f && !dragging) {
             indicator.animateTo(
                 targetValue = selectedIndex * segmentWidthPx,
@@ -101,7 +102,7 @@ fun <T> SegmentedSwitch(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(52.dp)
             .alpha(if (enabled) 1f else 0.65f)
             .clip(pill)
             .border(1.dp, colors.outline, pill)

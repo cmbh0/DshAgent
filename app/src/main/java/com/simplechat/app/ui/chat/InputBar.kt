@@ -607,8 +607,9 @@ fun InputBar(
             Spacer(Modifier.width(6.dp))
 
                 // 录音与输入框长按分离；已有文字时也能继续口述。
-                if (canRecord && voice.available) {
-                    key(voice) { VoiceButton(voice, onVoiceStart) }
+                // 菜单或抽屉展开时只禁用，不挪动旁边的模型与附件入口。
+                if (com.simplechat.app.ui.common.VoiceInputEnabled) {
+                    key(voice) { VoiceButton(voice, canRecord, onVoiceStart) }
                     Spacer(Modifier.width(6.dp))
                 }
 

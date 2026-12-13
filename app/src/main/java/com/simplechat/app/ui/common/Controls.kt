@@ -1019,13 +1019,10 @@ fun AppMenu(
         popupPositionProvider = positionProvider,
         onDismissRequest = onDismissRequest,
         properties = PopupProperties(
-            /*
-             * 不可获焦，见类注释。`dismissOnBackPress` 随之失效，
-             * 由上面的 BackHandler 接管。
-             */
-            focusable = focusable,
+            // 退场那 90ms 不再持有焦点，点「编辑」后键盘可立刻交给输入框。
+            focusable = focusable && expanded,
             dismissOnClickOutside = true,
-            dismissOnBackPress = focusable,
+            dismissOnBackPress = focusable && expanded,
         ),
     ) {
         Column(

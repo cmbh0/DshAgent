@@ -65,6 +65,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.simplechat.app.R
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.ContainerShape
+import com.simplechat.app.ui.common.bounceClick
 import com.simplechat.app.ui.common.MenuShape
 import com.simplechat.app.ui.common.PillShape
 import com.simplechat.app.ui.theme.LocalChatColors
@@ -536,9 +537,7 @@ fun SettingsButton(
     Row(
         modifier = modifier
             .heightIn(min = 44.dp)
-            .clip(PillShape)
-            .background(container)
-            .clickable(enabled = active, onClick = onClick)
+            .bounceClick(PillShape, background = container, enabled = active, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
@@ -598,8 +597,7 @@ fun SettingsTextAction(
     }
     Box(
         modifier = modifier
-            .clip(PillShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .bounceClick(PillShape, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 9.dp),
     ) {
         Text(

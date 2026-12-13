@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -61,15 +62,19 @@ private const val HoldMs = 240L
 @Composable
 internal fun VoiceButton(
     voice: VoiceInputController,
+    enabled: Boolean,
     onStart: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val colors = LocalChatColors.current
     val beforeStart by rememberUpdatedState(onStart)
-    var permissionForHold by remember(voice) { mutableStateOf(false) }
+    val allowed by rememberUpdatedState(enabled)
+    // 仅原来的点击可以在授权后继续。重建或被中断的按压要重新确认。
+    var permissionForHold by remember(voice) { mutableStateOf(true) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         when {
+            !allowed -> voice.cancel()
             !granted -> voice.fail(Res.get(R.string.voice_permission_denied))
             // 权限弹窗已经中断了原来的按压，不能悄悄开始一次没有松手事件的录音。
             permissionForHold -> voice.fail(Res.get(R.string.voice_permission_ready))
@@ -80,6 +85,12 @@ internal fun VoiceButton(
         }
     }
     fun begin(held: Boolean) {
+        if (!allowed) return
+        if (!voice.available) voice.refreshAvailability()
+        if (!voice.available) {
+            voice.fail(Res.get(R.string.voice_unavailable))
+            return
+        }
         val mic = Manifest.permission.RECORD_AUDIO
         if (ContextCompat.checkSelfPermission(context, mic) == PackageManager.PERMISSION_GRANTED) {
             beforeStart()
@@ -112,15 +123,20 @@ internal fun VoiceButton(
     Box(
         modifier = Modifier
             .size(32.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.45f
+            }
             .background(if (active) tint.copy(alpha = 0.14f) else Color.Transparent, CircleShape)
             .border(1.dp, if (active) tint else colors.outline, CircleShape)
             .semantics {
                 role = Role.Button
                 contentDescription = description
-                onClick { tap(); true }
+                if (enabled) onClick { tap(); true } else disabled()
             }
-            .pointerInput(voice) {
+            .pointerInput(voice, enabled) {
+                if (!enabled) return@pointerInput
                 val cancelDistance = 52.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown()
