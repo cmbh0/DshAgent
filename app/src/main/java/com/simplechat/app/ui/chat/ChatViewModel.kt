@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import com.simplechat.app.data.Res
 import com.simplechat.app.data.SettingsStore
 import com.simplechat.app.data.StoredSettings
+import com.simplechat.app.data.sameSummaryTarget
 import com.simplechat.app.data.TITLE_MATERIAL_CHARS
 import com.simplechat.app.data.TITLE_MAX_TOKENS
 import com.simplechat.app.data.isAutoTitle
@@ -608,6 +609,7 @@ class ChatViewModel(
     init {
         viewModelScope.launch {
             settingsStore.flow.collect { value ->
+                if (compactJob != null && !stored.sameSummaryTarget(value)) cancelCompaction()
                 stored = value
                 applyStored(value)
             }
@@ -1300,7 +1302,7 @@ class ChatViewModel(
         val ticket = compactionGate.next()
         fun current() = compactionGate.owns(ticket) && currentConversationId == conversationId &&
             !switching && pathRevision == revision && compaction == existing &&
-            (!automatic || stored.compaction.enabled)
+            stored.sameSummaryTarget(snapshot)
 
         // 本轮用户和助手可以继续追加；旧前缀若被重试或换分支则不再适用。
         fun matches() = current() && messages.size >= path.size &&

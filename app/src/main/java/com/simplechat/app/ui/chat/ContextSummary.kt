@@ -325,7 +325,7 @@ internal object ContextSummary {
          * 这里给一个总预算，超了只丢最早的条目 —— 正文摘要本来就覆盖了
          * 早期内容，回顾的作用是保住最近的语感。
          */
-        val blocks = messages.map { message ->
+        val blocks = messages.asReversed().asSequence().map { message ->
             buildString {
                 val speaker = if (message.role == MessageRole.USER) labelUser else labelAi
                 val body = if (message.role == MessageRole.USER) {
@@ -358,7 +358,7 @@ internal object ContextSummary {
 
         val kept = ArrayDeque<String>()
         var total = 0
-        for (block in blocks.asReversed()) {
+        for (block in blocks) {
             if (total + block.length > ReviewBudgetChars) break
             kept.addFirst(block)
             total += block.length
@@ -367,8 +367,8 @@ internal object ContextSummary {
         return buildString {
             append(title.trim().ifBlank { reviewHeader(english) })
             append('\n')
-            if (kept.size < blocks.size) {
-                val skipped = blocks.size - kept.size
+            if (kept.size < messages.size) {
+                val skipped = messages.size - kept.size
                 append(if (english) "- ($skipped earlier messages omitted)\n" else "- （较早的 $skipped 条已省略）\n")
             }
             kept.forEach { append(it) }

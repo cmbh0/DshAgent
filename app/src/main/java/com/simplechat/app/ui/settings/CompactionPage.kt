@@ -46,6 +46,7 @@ internal fun CompactionPage(
     onRetention: (Int?, Int?) -> Unit,
 ) {
     val options = stored.compaction
+    val focus = LocalFocusManager.current
     val profile = stored.activeProfile?.name.orEmpty().ifBlank { stored.modelId.ifBlank { stored.providerId } }
     val kind = ProviderKind.entries.find { it.name == stored.providerId } ?: ProviderKind.CUSTOM
     val base = ModelResolver.contextWindowFor(
@@ -137,7 +138,10 @@ internal fun CompactionPage(
                     }
                     SettingsRow(
                         title = stringResource(R.string.tuning_reset_section),
-                        onClick = { onEdit { it.withSection(id) { SummarySection() } } },
+                        onClick = {
+                            focus.clearFocus()
+                            onEdit { it.withSection(id) { SummarySection() } }
+                        },
                     )
                 }
             }
@@ -168,7 +172,10 @@ internal fun CompactionPage(
         }
         SettingsRow(
             title = stringResource(R.string.tuning_history_reset),
-            onClick = { onRetention(HistoryRetention().imageTurns, HistoryRetention().mediaTurns) },
+            onClick = {
+                focus.clearFocus()
+                onRetention(HistoryRetention().imageTurns, HistoryRetention().mediaTurns)
+            },
         )
     }
     SettingsHint(stringResource(R.string.tuning_history_hint), Modifier.padding(vertical = 8.dp))

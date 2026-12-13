@@ -140,7 +140,7 @@
 
     <!-- ── 上下文 / 记忆 ───────────────────────────────── -->
     <string name="settings_context">上下文窗口</string>
-    <string name="settings_context_hint">决定上下文占用与自动压缩的阈值。默认跟随模型，也可手动锁定。</string>
+    <string name="settings_context_hint">普通窗口默认 64K，也可跟随模型。开启最大模式后，按最大上下文窗口计算。</string>
     <string name="context_auto">跟随模型</string>
     <string name="context_128k">128K</string>
     <string name="context_256k">256K</string>

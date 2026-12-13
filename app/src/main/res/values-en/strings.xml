@@ -138,7 +138,7 @@
 
     <!-- ── Context / memory ────────────────────────────── -->
     <string name="settings_context">Context window</string>
-    <string name="settings_context_hint">Drives the context gauge and auto-compaction threshold. Follows the model by default.</string>
+    <string name="settings_context_hint">The standard window defaults to 64K. You can also follow the model. Max mode uses the maximum window instead.</string>
     <string name="context_auto">Follow model</string>
     <string name="context_128k">128K</string>
     <string name="context_256k">256K</string>

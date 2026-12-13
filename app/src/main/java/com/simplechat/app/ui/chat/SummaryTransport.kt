@@ -94,7 +94,9 @@ internal suspend fun Flow<StreamEvent>.collectSummary(
         }
         when (event) {
             is StreamEvent.Error -> failure = SummaryResult.Failed(event.message)
-            is StreamEvent.Stopped -> if (event.reason !in listOf(null, "stop", "end_turn", "stop_sequence", "completed")) {
+            is StreamEvent.Stopped -> if (failure == null &&
+                event.reason !in listOf(null, "stop", "end_turn", "stop_sequence", "completed")
+            ) {
                 failure = SummaryResult.Failed(event.reason)
             }
             StreamEvent.Done -> done = true

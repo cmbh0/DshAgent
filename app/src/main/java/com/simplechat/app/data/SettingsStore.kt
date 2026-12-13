@@ -723,6 +723,14 @@ class SettingsStore(private val context: Context) {
     suspend fun upsertProfile(profile: ModelProfile) {
         context.settingsDataStore.edit { prefs ->
             val list = readProfiles(prefs).toMutableList()
+            // 首次建配置前填写的摘要规则只属于第一套配置，不作为所有新端点的模板。
+            if (list.isEmpty()) {
+                val draft = summaryKey("")
+                prefs[draft]?.let {
+                    prefs.remove(draft)
+                    prefs[summaryKey(profile.id)] = it
+                }
+            }
             val index = list.indexOfFirst { it.id == profile.id }
             if (index >= 0) list[index] = profile else list.add(profile)
             prefs[Keys.PROFILES] = ProfileList.encode(list)
@@ -1049,11 +1057,12 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.SCREEN_PIPELINE] = id }
     }
 
-    private fun summaryKey(profileId: String) = stringPreferencesKey("summary_profile_$profileId")
+    private fun summaryKey(profileId: String) =
+        stringPreferencesKey("summary_profile_${profileId.ifEmpty { ModelProfile.LEGACY_ID }}")
 
     private fun readCompaction(prefs: Preferences, profileId: String): CompactionSettings =
         CompactionSettings.decode(
-            prefs[summaryKey(profileId)] ?: prefs[summaryKey("")],
+            prefs[summaryKey(profileId)],
             legacy = CompactionSettings(
                 presetId = prefs[Keys.CONTEXT_PRESET] ?: "CUSTOM",
                 contextTokens = prefs[Keys.CONTEXT_CUSTOM] ?: CompactionSettings.DefaultWindow,
@@ -1070,7 +1079,11 @@ class SettingsStore(private val context: Context) {
     suspend fun updateCompaction(profileId: String, edit: (CompactionSettings) -> CompactionSettings) {
         context.settingsDataStore.edit { prefs ->
             // 首次配置模型之前，也可以先调默认值。切换配置时不把延迟的编辑写到新配置上。
-            if (profileId.isNotEmpty() && readProfiles(prefs).none { it.id == profileId }) return@edit
+            if (profileId.isEmpty()) {
+                if (prefs[Keys.PROFILES] != null || hasLegacyEndpoint(prefs)) return@edit
+            } else if (prefs[Keys.ACTIVE_PROFILE] != profileId && readProfiles(prefs).none { it.id == profileId }) {
+                return@edit
+            }
             val updated = edit(readCompaction(prefs, profileId))
             if (updated.ratio > 0f && updated.ratio < 1f && updated.count > 0) {
                 prefs[summaryKey(profileId)] = updated.encode()

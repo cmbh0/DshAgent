@@ -3,6 +3,8 @@ package com.simplechat.app.ui.chat
 import com.simplechat.app.data.Attachment
 import com.simplechat.app.data.CompactionSettings
 import com.simplechat.app.data.HistoryRetention
+import com.simplechat.app.data.StoredSettings
+import com.simplechat.app.data.sameSummaryTarget
 import com.simplechat.app.db.CompactionEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -188,5 +190,39 @@ class CompactionPlanTest {
         } as SummaryResult.Ok
         assertTrue(result.text.contains("\n\nRecap\n- user: latest"))
         assertFalse(result.text.contains("injection"))
+    }
+
+    @Test
+    fun disabledReviewCannotBypassOutputLimit() = runBlocking {
+        val options = CompactionSettings(reviewEnabled = false)
+        val plan = plan(turn(1), options = options, window = 4096) as CompactionPlan
+        assertEquals(SummaryResult.TooLong, plan.execute { SummaryResult.Ok("x".repeat(20_000)) })
+    }
+
+    @Test
+    fun changesToModelOrSummarySettingsInvalidateTheSnapshot() {
+        val before = StoredSettings(activeProfileId = "A", modelId = "m")
+        assertTrue(before.sameSummaryTarget(before.copy(themeModeId = "dark")))
+        assertFalse(before.sameSummaryTarget(before.copy(activeProfileId = "B")))
+        assertFalse(before.sameSummaryTarget(before.copy(modelId = "other")))
+        assertFalse(before.sameSummaryTarget(before.copy(baseUrl = "https://other.invalid")))
+        assertFalse(before.sameSummaryTarget(before.copy(apiStyleId = "RESPONSES")))
+        assertFalse(before.sameSummaryTarget(before.copy(compaction = before.compaction.copy(enabled = false))))
+        assertFalse(before.sameSummaryTarget(before.copy(retention = HistoryRetention(0, 0))))
+    }
+
+    @Test
+    fun localizedSectionOverridesAreIndependentAndResetToDefaults() {
+        val customized = CompactionSettings()
+            .withSection("interaction") { it.copy(enabled = false) }
+            .withSection("progress") { it.copy(title = "时间线", instruction = "逐日列出") }
+        val text = ContextSummary.systemPrompt(null, "", false, customized.sections)
+        assertTrue(text.contains("【时间线】\n逐日列出"))
+        assertFalse(text.contains("【互动情节与设定】"))
+        assertTrue(text.contains("【关键信息与上下文】"))
+        val reset = customized.withSection("progress") { com.simplechat.app.data.SummarySection() }
+        val reverted = ContextSummary.systemPrompt(null, "", false, reset.sections)
+        assertTrue(reverted.contains("【对话历程与概要】"))
+        assertFalse(reverted.contains("【时间线】"))
     }
 }

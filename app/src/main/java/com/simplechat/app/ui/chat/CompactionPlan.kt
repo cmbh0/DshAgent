@@ -5,8 +5,10 @@ import com.simplechat.app.data.CompactionSettings
 import com.simplechat.app.data.HistoryRetention
 import com.simplechat.app.data.TokenEstimate
 import com.simplechat.app.db.CompactionEntity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /** 用同一算法计算界面占用和自动摘要触发条件。不能读有防抖延迟的界面统计。 */
 internal fun contextTokens(
@@ -88,7 +90,7 @@ internal class CompactionPlan private constructor(
         val partials = mutableListOf<String>()
         suspend fun checked(prompt: SummaryPrompt): SummaryResult {
             currentCoroutineContext().ensureActive()
-            if (prompt.estimatedInput > inputBudget) return SummaryResult.TooLong
+            if (withContext(Dispatchers.Default) { prompt.estimatedInput > inputBudget }) return SummaryResult.TooLong
             val result = request(prompt)
             currentCoroutineContext().ensureActive()
             return if (result is SummaryResult.Ok && result.text.isBlank()) SummaryResult.Failed() else result
@@ -114,14 +116,13 @@ internal class CompactionPlan private constructor(
                 else -> return result
             }
         }
-        if (!options.reviewEnabled) return SummaryResult.Ok(summary)
-        val review = ContextSummary.dialogueReview(covered, english, options.reviewTitle)
-        // 回顾是可选的补充，不应让较小窗口连摘要本身都装不下。
-        val full = "$summary\n\n$review"
-        return when {
-            TokenEstimate.of(summary) > inputBudget -> SummaryResult.TooLong
-            TokenEstimate.of(full) > inputBudget -> SummaryResult.Ok(summary)
-            else -> SummaryResult.Ok(full)
+        return withContext(Dispatchers.Default) {
+            if (TokenEstimate.of(summary) > inputBudget) return@withContext SummaryResult.TooLong
+            if (!options.reviewEnabled) return@withContext SummaryResult.Ok(summary)
+            val review = ContextSummary.dialogueReview(covered, english, options.reviewTitle)
+            // 回顾是可选的补充，不应让较小窗口连摘要本身都装不下。
+            val full = "$summary\n\n$review"
+            SummaryResult.Ok(if (TokenEstimate.of(full) > inputBudget) summary else full)
         }
     }
 

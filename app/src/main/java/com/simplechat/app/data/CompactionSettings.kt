@@ -57,6 +57,14 @@ data class CompactionSettings(
     }
 }
 
+/** Cancel ongoing requests when the endpoint, model or summary policy changes, not for unrelated UI edits. */
+internal fun StoredSettings.sameSummaryTarget(other: StoredSettings): Boolean =
+    activeProfileId == other.activeProfileId && activeProfile == other.activeProfile &&
+        providerId == other.providerId && apiStyleId == other.apiStyleId &&
+        baseUrl == other.baseUrl && apiKey == other.apiKey && modelId == other.modelId &&
+        maxOutputTokens == other.maxOutputTokens && maxTokens == other.maxTokens &&
+        compaction == other.compaction && retention == other.retention
+
 /** History limits count previous user turns, not the number of attachments. */
 data class HistoryRetention(
     val imageTurns: Int = 2,
