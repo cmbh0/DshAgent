@@ -22,6 +22,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import com.simplechat.app.ui.chat.ConversationMode
+import com.simplechat.app.ui.common.SegmentedSwitch
+import com.simplechat.app.ui.common.bounceClick
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.RectangleShape
@@ -89,6 +96,12 @@ private val DrawerTextInset = Space.Screen + Space.Inline
  */
 @Composable
 fun HistoryDrawerContent(
+    listState: LazyListState,
+    mode: ConversationMode,
+    canSwitchMode: Boolean,
+    onModeChange: (ConversationMode) -> Unit,
+    onNewChat: () -> Unit,
+    onStartSelection: () -> Unit,
     conversations: List<ConversationEntity>,
     currentConversationId: String?,
     selectionMode: Boolean,
@@ -130,11 +143,39 @@ fun HistoryDrawerContent(
     ) {
         Spacer(Modifier.statusBarsPadding())
 
-        // ── 搜索框：点击进入全屏搜索页 ────────────────────
-        SearchBox(onClick = onSearchClick)
-
         if (selectionMode) {
             SelectionHeader(count = selectedIds.size)
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DrawerInset, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SearchBox(onClick = onSearchClick, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
+                IconCircleButton(
+                    icon = AppIcons.MessageSquarePlus,
+                    contentDescription = stringResource(R.string.topbar_new_chat),
+                    onClick = onNewChat,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                )
+            }
+            SegmentedSwitch(
+                options = listOf(ConversationMode.WORK, ConversationMode.COMPANION),
+                selected = mode,
+                onSelect = onModeChange,
+                label = { it.title },
+                icon = { if (it.usesTools) AppIcons.Wrench else AppIcons.MessageSquare },
+                enabled = canSwitchMode,
+                modifier = Modifier.padding(horizontal = DrawerInset),
+            )
+            Text(
+                text = if (canSwitchMode) mode.caption else stringResource(R.string.mode_switch_wait),
+                color = colors.placeholder,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(start = DrawerTextInset, end = DrawerInset, top = 5.dp),
+            )
         }
 
         // ── 列表 ─────────────────────────────────────────
@@ -155,6 +196,7 @@ fun HistoryDrawerContent(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -170,11 +212,7 @@ fun HistoryDrawerContent(
                             detail = groupDetail(items, group),
                             // 只在第一组右侧放一颗「管理」：它属于整个列表，不属于某一组。
                             // 放每组会变成四个重复按钮，放底部又和用户行挤在一起。
-                            onManage = if (index == 0) {
-                                { conversations.firstOrNull()?.let(onEnterSelection) }
-                            } else {
-                                null
-                            },
+                            onManage = if (index == 0 && !selectionMode) onStartSelection else null,
                         )
                     }
                     items(items = items, key = { it.id }) { conversation ->
@@ -215,7 +253,8 @@ fun HistoryDrawerContent(
         if (selectionMode) {
             SelectionActionBar(
                 count = selectedIds.size,
-                onPin = { onPinSelected(true) },
+                unpin = conversations.filter { it.id in selectedIds }.all { it.pinned } && selectedIds.isNotEmpty(),
+                onPin = onPinSelected,
                 onDelete = onDeleteSelected,
                 onCancel = onExitSelection,
             )
@@ -299,7 +338,8 @@ fun HistoryDrawerContent(
 @Composable
 private fun SelectionActionBar(
     count: Int,
-    onPin: () -> Unit,
+    unpin: Boolean,
+    onPin: (Boolean) -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -312,10 +352,10 @@ private fun SelectionActionBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BarAction(
-            label = stringResource(R.string.action_pin),
-            icon = AppIcons.Pin,
+            label = stringResource(if (unpin) R.string.action_unpin else R.string.action_pin),
+            icon = if (unpin) AppIcons.PinOff else AppIcons.Pin,
             enabled = enabled,
-            onClick = onPin,
+            onClick = { onPin(!unpin) },
             modifier = Modifier.weight(1f),
         )
         BarAction(
@@ -378,16 +418,12 @@ private fun BarAction(
 // ══════════════════════════════════════════════════════════
 
 @Composable
-private fun SearchBox(onClick: () -> Unit) {
+private fun SearchBox(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalChatColors.current
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = DrawerInset, vertical = 8.dp)
+        modifier = modifier
             .height(40.dp)
-            .clip(PillShape)
-            .background(colors.fieldBackground)
-            .clickable(onClick = onClick)
+            .bounceClick(PillShape, background = colors.fieldBackground, onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -564,7 +600,9 @@ internal fun ConversationRow(
                         else -> Color.Transparent
                     },
                 )
+                .semantics { this.selected = if (selectionMode) selected else current }
                 .combinedClickable(
+                    role = Role.Button,
                     interactionSource = interaction,
                     indication = if (selectionMode) null else LocalIndication.current,
                     onClick = onClick,
@@ -603,6 +641,14 @@ internal fun ConversationRow(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+            if (conversation.mode == ConversationMode.COMPANION.name) {
+                Icon(
+                    imageVector = AppIcons.MessageSquare,
+                    contentDescription = stringResource(R.string.hist_companion),
+                    tint = colors.placeholder,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = highlightedTitle(conversation.title, highlightQuery, highlightColor),
@@ -633,6 +679,7 @@ internal fun ConversationRow(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
             touchPoint = pressPosition(),
+            bouncy = true,
         ) {
             AppMenuItem(stringResource(R.string.action_rename), AppIcons.Edit) {
                 menuOpen = false
@@ -692,21 +739,14 @@ private fun highlightedTitle(
     append(title.substring(end))
 }
 
-/**
- * 按时间分组。组内按最近更新倒序。
- *
- * 空组整组不出现 —— 一份一个组都没有的分组标题，等于什么都没说。
- */
+/** 置顶按置顶时间排；其余按工作区分组，组内按最近更新倒序。 */
 fun groupConversations(
     conversations: List<ConversationEntity>,
 ): List<Pair<HistoryGroup, List<ConversationEntity>>> =
-    HistoryGroup.entries
-        .map { group ->
-            group to conversations
-                .filter { groupOf(it) == group }
-                .sortedWith(
-                    compareByDescending<ConversationEntity> { it.pinned }
-                        .thenByDescending { it.updatedAt },
-                )
+    conversations.groupBy { groupOf(it) }.let { groups ->
+        HistoryGroup.entries.mapNotNull { group ->
+            groups[group]?.let { items ->
+                group to items.sortedByDescending { if (it.pinned) it.pinnedAt ?: it.updatedAt else it.updatedAt }
+            }
         }
-        .filter { it.second.isNotEmpty() }
+    }

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mode_work">Work</string>
+    <string name="mode_companion">Companion</string>
+    <string name="mode_work_hint">Tools follow your approval settings</string>
+    <string name="mode_companion_hint">Chat only, no tools</string>
+    <string name="mode_companion_empty">What’s on your mind?</string>
+    <string name="mode_companion_prompt">Be a warm, conversational companion. Listen first and respond to what the person needs. You can only chat, so never claim to have taken actions.</string>
+    <string name="mode_switch_wait">Switch modes after the reply finishes</string>
+    <string name="voice_tap_hint">Tap to record, or hold to talk and swipe up to cancel</string>
+    <string name="voice_hold_hint">Release to finish · Swipe up to cancel</string>
+    <string name="voice_cancel_hint">Release to cancel · Slide down to keep</string>
+    <string name="voice_tap_stop">Listening · Tap again to finish</string>
+    <string name="voice_finishing">Transcribing…</string>
+    <string name="voice_result_ready">Release to add to your draft</string>
+    <string name="voice_permission_ready">Microphone enabled. Hold again to talk.</string>
+    <string name="voice_discard">Discard recording</string>
+    <string name="voice_description">System speech recognition adds text to your draft. The system service may process audio online.</string>
+    <string name="menu_fast_mode">Fast mode</string>
+    <string name="menu_fast_hint">Only enable if your provider supports fast</string>
+    <string name="hist_companion">Companion chat</string>
+</resources>

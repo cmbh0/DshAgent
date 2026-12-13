@@ -1,7 +1,12 @@
 package com.simplechat.app.ui.common
 
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -57,7 +62,7 @@ class SlideDrawerState {
         private set
 
     /** 抽屉是不是"处于打开意图"（动画目标 / 拖过一半）。 */
-    val isOpen: Boolean get() = fraction > 0.001f
+    val isOpen: Boolean get() = fraction > 0f
 
     private var job: Job? = null
 
@@ -65,17 +70,18 @@ class SlideDrawerState {
 
     fun close(scope: CoroutineScope) = animateTo(scope, 0f)
 
-    private fun animateTo(scope: CoroutineScope, target: Float) {
+    private fun animateTo(scope: CoroutineScope, target: Float, velocity: Float = 0f) {
         job?.cancel()
         job = scope.launch {
             animate(
                 initialValue = fraction,
                 targetValue = target,
-                animationSpec = tween(MotionDurationMs, easing = MotionEasing),
-            ) { value, _ -> fraction = value }
+                initialVelocity = velocity.coerceIn(-5f, 5f),
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 510f, visibilityThreshold = 0.001f),
+            ) { value, _ -> fraction = value.coerceIn(0f, 1f) }
+            // 只在正常结束时归整。重新接管正在收起的抽屉时，取消回调不能把进度写回零。
+            fraction = target
         }
-        // 动画结束把精度收干净，避免停在 0.9999 让"露出一个像素"
-        if (target == 0f) job?.invokeOnCompletion { fraction = 0f }
     }
 
     /** 拖动。delta 是"进度增量"，由调用方按宽度换算好。 */
@@ -98,8 +104,9 @@ class SlideDrawerState {
      * @param fling 松手时的甩动方向：`> 0` 向右（开），`< 0` 向左（收），`0` 没甩。
      * @param wasOpen 这次拖动开始时抽屉是不是开着的。
      */
-    fun settle(scope: CoroutineScope, fling: Int = 0, wasOpen: Boolean = false) {
-        if (settlesOpen(fraction, fling, wasOpen)) open(scope) else close(scope)
+    fun settle(scope: CoroutineScope, fling: Int = 0, wasOpen: Boolean = false, velocity: Float = 0f) {
+        val target = if (settlesOpen(fraction, fling, wasOpen)) 1f else 0f
+        animateTo(scope, target, velocity)
     }
 
     fun toggle(scope: CoroutineScope) {
@@ -135,16 +142,12 @@ private val EdgeWidth = 28.dp
  */
 private const val HorizontalDominance = 1.6f
 
-/*
- * 没有蒙版，也没有投影。
- *
- * 这是照官方 chat-demo 抄的：它的移动端抽屉 `drawerMask` **不带任何背景色**，
- * 只负责点击关闭；抽屉本体也没有 `box-shadow`。层次只靠两样东西 ——
- * 比页面暗/亮一档的底色，和一条 1px 右边框。
- *
- * 加蒙版（哪怕 0.32）会立刻变成"弹窗"，把"同一页里拉出来的一列"讲成
- * "另一件事压上来了"；投影同理。官方克制到这个程度，是有道理的。
- */
+/** 只在意图明确时接手，尤其不能抢走列表的纵向惯性。 */
+internal fun acceptsDrawerDrag(dx: Float, dy: Float, fromEdge: Boolean, wasOpen: Boolean): Boolean {
+    if (!wasOpen && dx <= 0f) return false
+    val ratio = if (fromEdge) 1f else HorizontalDominance
+    return abs(dx) > abs(dy) * ratio
+}
 
 /** 抽屉宽度上限。官方桌面 261px、移动 300px，这里取 300dp。 */
 private val DrawerMaxWidth = 300.dp
@@ -153,25 +156,8 @@ private val DrawerMaxWidth = 300.dp
 private val DrawerMinGap = 48.dp
 
 /**
- * 侧边栏：**盖在主页面上的抽屉**，页面本身不动。
- *
- * ### 三版之间的取舍
- *
- * - 缩一圈加圆角（最早）：主页面被塞进一个框，观感像"应用被降级"。
- * - 整页右推（1.6.0）：页面被推出屏幕，右边只剩一条缝。
- * - 拼接一列（1.7.x）：页面被压窄，输入栏和标题一起挤成一团 —— 手机上
- *   两边都不够宽，这条路走不通。
- *
- * 这一版回到最朴素的抽屉，**尺寸与表面规格全部照官方 chat-demo**：
- * 主页面保持原样，抽屉从左边滑出来盖住它，宽度 300dp 封顶、右侧至少
- * 让出 48dp；底色比页面暗/亮一档，右边缘一条 1px 边框。
- *
- * **没有蒙版、没有投影**。官方的 `drawerMask` 是透明的、`.drawer` 没有
- * `box-shadow` —— 抽屉和页面是同一层的东西，压暗或投影都会把它讲成
- * "弹窗压上来了"。层次只靠那一点点底色差和那条线。
- *
- * 主页面不缩放、不位移、不加圆角、不变窄 —— 被盖住的部分不用管，
- * 用户要看它就把抽屉收起来。
+ * 抽屉与聊天页共用同一条接缝。拖动只平移图层，不改变正文或输入框的测量宽度。
+ * 收起时不挂载历史列表；滚动位置由外层持有。
  */
 @Composable
 fun SlideDrawer(
@@ -192,7 +178,8 @@ fun SlideDrawer(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val colors = LocalChatColors.current
+    BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds().background(colors.sidebar)) {
         /*
          * 宽度照官方那条 CSS：`width: 300px; max-width: calc(100vw - 48px)`。
          *
@@ -208,7 +195,7 @@ fun SlideDrawer(
         }
         val drawerPx = with(density) { drawerWidth.toPx() }
         val flingPx = with(density) { FlingVelocity.toPx() }
-        val t = state.fraction
+        val visible by remember(state) { derivedStateOf { state.isOpen } }
 
         /*
          * 手势协程里读的是这几个「最新值」，而不是把它们当 pointerInput 的 key。
@@ -228,7 +215,7 @@ fun SlideDrawer(
         }
 
         /*
-         * 主页面：原宽、原位、原样。
+         * 手势容器保持原位，内部的聊天页单独平移。
          *
          * 手势层与内容层分开 —— 这一层不动，只负责判"这一下是不是在拉抽屉"。
          *
@@ -266,19 +253,8 @@ fun SlideDrawer(
                         velocity.addPointerInputChange(down)
                         var overSlop = 0f
                         val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                            val accept = when {
-                                // 抽屉露着：往哪边拖都是在动它
-                                wasOpen -> true
-                                // 收起时向左拖：不是在拉抽屉
-                                over <= 0f -> false
-                                // 左缘起手：和以前一样，横向越过 slop 就接
-                                fromEdge -> true
-                                // 页面中间起手：要明显是横着拖的
-                                else -> {
-                                    val moved = change.position - down.position
-                                    abs(moved.x) > abs(moved.y) * HorizontalDominance
-                                }
-                            }
+                            val moved = change.position - down.position
+                            val accept = acceptsDrawerDrag(moved.x, moved.y, fromEdge, wasOpen)
                             if (accept) {
                                 change.consume()
                                 overSlop = over
@@ -286,12 +262,24 @@ fun SlideDrawer(
                         } ?: return@awaitEachGesture
 
                         state.dragBy(overSlop / widthPx)
-                        followDrag(drag, velocity) { delta -> state.dragBy(delta / widthPx) }
-                        state.settle(scope, flingOf(velocity.calculateVelocity().x, flingPx), wasOpen)
+                        finishDrawerDrag(drag, velocity, state, scope, widthPx, flingPx, wasOpen)
                     }
                 },
         ) {
-            content()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val progress = state.fraction
+                        translationX = drawerPx * progress
+                        if (progress > 0f) {
+                            val corner = 24.dp * (progress * 5f).coerceAtMost(1f)
+                            shape = RoundedCornerShape(topStart = corner, bottomStart = corner)
+                        }
+                        clip = progress > 0f
+                    }
+                    .then(if (visible) Modifier.clearAndSetSemantics {} else Modifier),
+            ) { content() }
         }
 
         /*
@@ -303,7 +291,7 @@ fun SlideDrawer(
          * 除了点，也认**拖**：抽屉开着时在右边露出的那一条页面上往左一拨，
          * 和在抽屉上往左推是同一个意思。
          */
-        if (t > 0f) {
+        if (visible) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -328,8 +316,7 @@ fun SlideDrawer(
                                 return@awaitEachGesture
                             }
                             state.dragBy(overSlop / widthPx)
-                            followDrag(drag, velocity) { delta -> state.dragBy(delta / widthPx) }
-                            state.settle(scope, flingOf(velocity.calculateVelocity().x, flingPx), wasOpen = true)
+                            finishDrawerDrag(drag, velocity, state, scope, widthPx, flingPx, wasOpen = true)
                         }
                     },
             )
@@ -341,13 +328,13 @@ fun SlideDrawer(
          * `translationX` 从 -drawerPx（完全在屏外）走到 0 —— 只做平移，
          * 不做缩放：缩放会让里面的字号在动画期间"呼吸"，很廉价。
          */
-        if (t > 0f) {
+        if (visible) {
             Box(
                 modifier = Modifier
                     .zIndex(2f)
                     .width(drawerWidth)
                     .fillMaxHeight()
-                    .offset { IntOffset((-drawerPx * (1f - t)).roundToInt(), 0) }
+                    .offset { IntOffset((-drawerPx * (1f - state.fraction)).roundToInt(), 0) }
                     .pointerInput(state, flingPx) {
                         /*
                          * 在抽屉上横向拖：跟手，松手时按速度和位置决定去留。
@@ -366,8 +353,7 @@ fun SlideDrawer(
                                 overSlop = over
                             } ?: return@awaitEachGesture
                             state.dragBy(overSlop / widthPx)
-                            followDrag(drag, velocity) { delta -> state.dragBy(delta / widthPx) }
-                            state.settle(scope, flingOf(velocity.calculateVelocity().x, flingPx), wasOpen = true)
+                            finishDrawerDrag(drag, velocity, state, scope, widthPx, flingPx, wasOpen = true)
                         }
                     },
             ) {
@@ -384,13 +370,33 @@ fun SlideDrawer(
  * 停住了才抬起来的。不喂的话，拖出一截、停半秒再松手，算出来的仍是停住之前的
  * 速度，抽屉会被当成「甩了一下」朝那个方向飞出去。
  */
+private suspend fun AwaitPointerEventScope.finishDrawerDrag(
+    first: PointerInputChange,
+    velocity: VelocityTracker,
+    state: SlideDrawerState,
+    scope: CoroutineScope,
+    width: Float,
+    threshold: Float,
+    wasOpen: Boolean,
+) {
+    val released = followDrag(first, velocity) { delta -> state.dragBy(delta / width) }
+    if (released) {
+        val vx = velocity.calculateVelocity().x
+        state.settle(scope, flingOf(vx, threshold), wasOpen, vx / width)
+    } else if (wasOpen) {
+        state.open(scope)
+    } else {
+        state.close(scope)
+    }
+}
+
 private suspend fun AwaitPointerEventScope.followDrag(
     first: PointerInputChange,
     velocity: VelocityTracker,
     onDelta: (Float) -> Unit,
-) {
+): Boolean {
     velocity.addPointerInputChange(first)
-    horizontalDrag(first.id) { change ->
+    val released = horizontalDrag(first.id) { change ->
         velocity.addPointerInputChange(change)
         onDelta(change.positionChange().x)
         change.consume()
@@ -398,6 +404,7 @@ private suspend fun AwaitPointerEventScope.followDrag(
     currentEvent.changes.forEach { change ->
         if (change.changedToUpIgnoreConsumed()) velocity.addPointerInputChange(change)
     }
+    return released
 }
 
 /** 松手速度 → 甩动方向：`1` 向右、`-1` 向左、`0` 不算甩。 */
@@ -463,7 +470,7 @@ internal class DrawerHandoff(
         pulling = false
         childScrolled = false
         if (!wasPulling) return Velocity.Zero
-        state.settle(scope, flingOf(available.x, flingPx))
+        state.settle(scope, flingOf(available.x, flingPx), velocity = available.x / drawerPx)
         // 速度归抽屉了：子级不该在抽屉滑出来的同时自己再惯性滚一段
         return available
     }

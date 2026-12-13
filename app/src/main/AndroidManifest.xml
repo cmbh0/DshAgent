@@ -9,6 +9,9 @@
         为什么不加 CAMERA：拍照走系统相机（`ACTION_IMAGE_CAPTURE` 不需要 CAMERA 权限），
         声明了就是白挂一项。
     -->
+    <!-- 仅在用户主动点按/按住麦克风后申请，语音由系统识别服务处理。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- 通知：查询通知权限状态 + 后续任务提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 所有文件访问：把工作区绑到 /storage/emulated/0/... 下的真实目录 -->
@@ -42,6 +45,9 @@
         Android 11+ 的包可见性：`TTS_SERVICE` 让 `TextToSpeech` 能找到引擎、列出音色。
     -->
     <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

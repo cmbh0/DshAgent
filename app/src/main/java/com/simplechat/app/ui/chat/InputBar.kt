@@ -1,5 +1,6 @@
 package com.simplechat.app.ui.chat
 
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -28,6 +28,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -58,6 +62,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simplechat.app.R
+import com.simplechat.app.ui.common.bounceClick
 import com.simplechat.app.ui.common.ContainerShape
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.AppMenu
@@ -95,14 +100,8 @@ import com.simplechat.app.ui.theme.LocalChatColors
 fun InputBar(
     text: String,
     onTextChange: (String) -> Unit,
-    /**
-     * 当前审批档位的名字（普通 / 提权 / 全放行）。
-     *
-     * 这里**不放模型选择** —— 模型和思考档位搬去顶栏浮层了（见 ChatTopBar）。
-     * 输入栏第二行只剩两颗：还剩多少上下文、AI 现在能走多远。
-     * Agent 开关也不在这里：那是"这一轮要不要挂工具"，属于浮层里的一个开关，
-     * 挂在输入栏等于逼人每次发消息都确认一遍。
-     */
+    /** 伙伴对话不显示工具审批和工作区。 */
+    showApproval: Boolean = true,
     approvalLabel: String = "",
     /** 档位是"提权"或"全放行"时高亮 —— 这是唯一还能提醒他的地方。 */
     approvalAlert: Boolean = false,
@@ -121,15 +120,12 @@ fun InputBar(
     model: ModelInfo? = null,
     /** 模型浮层。参数是"关掉这张浮层"——里面要弹对话框时先收起它。 */
     modelPanel: @Composable (() -> Unit) -> Unit = { _ -> },
-    /**
-     * 当前思考档位。右侧那颗「思考强度」按钮据此画档位弧。
-     *
-     * 它不在模型浮层里了：换不换模型是偶尔的事，「这一句要不要多想一会儿」
-     * 却是每发一条都可能改的，所以单独一颗，挨着 ⊕ 和发送键。
-     */
-    reasoningLevel: ReasoningLevel = ReasoningLevel.OFF,
-    /** 思考强度卡片的内容。 */
-    reasoningPanel: @Composable () -> Unit = {},
+    /** 会话/编辑对象改变时销毁旧的识别器，晚到的结果不能写入别人的草稿。 */
+    voiceOwner: Any? = null,
+    voiceEnabled: Boolean = true,
+    onVoiceStart: () -> Unit = {},
+    onVoiceError: (String) -> Unit = {},
+    ready: Boolean = true,
     streaming: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -165,6 +161,8 @@ fun InputBar(
     val shape = ContainerShape
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val compact = LocalConfiguration.current.let { it.screenWidthDp < 380 || it.fontScale > 1.15f }
 
     /*
      * 三颗控件共用一张浮层的"当前开的是哪一张"。
@@ -236,17 +234,29 @@ fun InputBar(
         }
     }
 
-    /*
-     * 输入框的值提到最外层：`@` 面板要靠它的光标位置判断"是不是正在输入 @ 查询"。
-     *
-     * `LaunchedEffect(text)` 负责"外部换文本"（恢复草稿 / 切会话）时把光标钉到末尾 ——
-     * 那是"接着往下写"的语境；用户自己打字时光标不动。
-     */
-    var fieldValue by remember { mutableStateOf(TextFieldValue(text = text)) }
-    LaunchedEffect(text) {
-        if (fieldValue.text != text) {
-            fieldValue = TextFieldValue(text = text, selection = TextRange(text.length))
+    // 父级清空文本或切换草稿的同一帧即换值，不能先叠画旧文字和新占位符。
+    var localValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    val fieldValue = if (localValue.text == text) localValue else TextFieldValue(text, TextRange(text.length))
+    SideEffect { if (localValue != fieldValue) localValue = fieldValue }
+
+    val canRecord = com.simplechat.app.ui.common.VoiceInputEnabled &&
+        ready && voiceEnabled && !panelExpanded && !fullscreenEditor && bubble == Bubble.NONE
+    val voice = rememberVoiceInput(voiceOwner, canRecord) { result ->
+        val (updated, caret) = insertDictation(fieldValue.text, fieldValue.selection.end, result)
+        localValue = TextFieldValue(updated, TextRange(caret))
+        onTextChange(updated)
+    }
+    LaunchedEffect(voice, voice.error) {
+        voice.error?.let {
+            onVoiceError(it)
+            voice.consumeError()
         }
+    }
+
+    // 快速切换话题后立即点到尚在读草稿的输入框：保留点按意图，不抢其他页面焦点。
+    var fieldFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(ready) {
+        if (ready && fieldFocused) keyboard?.show()
     }
 
     /** 光标前正在输入的 @ 查询；null 表示面板不该出现。 */
@@ -261,7 +271,7 @@ fun InputBar(
             .padding(horizontal = 16.dp),
     ) {
         // ── @ 能力包面板 ───────────────────────────
-        if (mentionQuery != null && mentionCandidates.isNotEmpty()) {
+        if (voice.take == null && mentionQuery != null && mentionCandidates.isNotEmpty()) {
             MentionPanel(
                 items = mentionCandidates,
                 onPick = { item ->
@@ -274,7 +284,7 @@ fun InputBar(
                         append(fieldValue.text.substring(cursor))
                     }
                     val caret = at + item.token.length + 1
-                    fieldValue = TextFieldValue(text = newText, selection = TextRange(caret))
+                    localValue = TextFieldValue(text = newText, selection = TextRange(caret))
                     onTextChange(newText)
                 },
             )
@@ -308,7 +318,7 @@ fun InputBar(
              */
             val chevron by animateFloatAsState(
                 targetValue = if (workspaceOpen) 180f else 0f,
-                animationSpec = tween(160),
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 760f),
                 label = "workspaceChevron",
             )
             Box {
@@ -381,6 +391,7 @@ fun InputBar(
                 .border(1.dp, colors.outline, shape)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
+            voice.take?.let { VoicePreview(it, voice::cancel) }
             // ── 「修改输入」标题行 ─────────────────────────
             if (editingLabel != null) {
                 Row(
@@ -421,8 +432,9 @@ fun InputBar(
             Box(modifier = Modifier.fillMaxWidth()) {
                 BasicTextField(
                     value = fieldValue,
+                    readOnly = !ready || voice.take != null,
                     onValueChange = {
-                        fieldValue = it
+                        localValue = it
                         if (it.text != text) onTextChange(it.text)
                     },
                     modifier = Modifier
@@ -432,13 +444,16 @@ fun InputBar(
                         .heightIn(min = 26.dp, max = 160.dp)
                         .focusRequester(focusRequester)
                         // 用户点回输入框时收起面板，避免键盘与面板同时占屏
-                        .onFocusChanged { if (it.isFocused) onTextFieldFocused() },
+                        .onFocusChanged {
+                            fieldFocused = it.isFocused
+                            if (fieldFocused) onTextFieldFocused()
+                        },
                     textStyle = inputFieldTextStyle(),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     maxLines = 6,
                     decorationBox = { inner ->
                         Box {
-                            if (text.isEmpty()) {
+                            if (fieldValue.text.isEmpty()) {
                                 Text(
                                     text = stringResource(R.string.input_hint),
                                     style = inputFieldTextStyle(),
@@ -456,7 +471,7 @@ fun InputBar(
                  * **对整条消息**的动作，而它是"对这段文字"的动作，位置应该贴着文字。
                  * 用淡底 + 小尺寸，不抢正文的注意力。
                  */
-                if (longText) {
+                if (longText && voice.take == null) {
                     IconCircleButton(
                         icon = AppIcons.Expand,
                         contentDescription = stringResource(R.string.input_fullscreen_title),
@@ -477,7 +492,7 @@ fun InputBar(
                 FullScreenInputDialog(
                     value = fieldValue,
                     onValueChange = {
-                        fieldValue = it
+                        localValue = it
                         if (it.text != text) onTextChange(it.text)
                     },
                     onDismiss = { fullscreenEditor = false },
@@ -541,7 +556,13 @@ fun InputBar(
                         model = model,
                         expanded = bubble == Bubble.MODEL,
                         onClick = {
-                            if (bubbleGate.acceptToggle()) bubble = bubble.toggle(Bubble.MODEL)
+                            if (bubbleGate.acceptToggle()) {
+                                bubble = bubble.toggle(Bubble.MODEL)
+                                if (bubble == Bubble.MODEL) {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                }
+                            }
                         },
                     )
                     AppMenu(
@@ -551,14 +572,16 @@ fun InputBar(
                             bubble = Bubble.NONE
                         },
                         width = ModelBubbleWidth,
+                        bouncy = true,
                         alignEnd = false,
                     ) {
                         modelPanel { bubble = Bubble.NONE }
                     }
                 }
 
-                Box {
+                if (showApproval) Box {
                     ApprovalChip(
+                        compact = compact,
                         label = approvalLabel,
                         alert = approvalAlert,
                         expanded = bubble == Bubble.APPROVAL,
@@ -583,35 +606,11 @@ fun InputBar(
 
             Spacer(Modifier.width(6.dp))
 
-                /*
-                 * 思考强度：右组的第一颗，点开是一张带滑块的卡片。
-                 *
-                 * 放在右边而不是左边那排胶囊里：左边三颗说的是「状态」（上下文 / 模型 /
-                 * 审批），右边是「这一条怎么发」（多想一会儿 / 带附件 / 发出去）。
-                 * 卡片右对齐这颗按钮、从它身上长出来（`bouncy`），手指不用挪就能接着拖。
-                 */
-                Box {
-                    ReasoningChip(
-                        level = reasoningLevel,
-                        expanded = bubble == Bubble.REASONING,
-                        onClick = {
-                            if (bubbleGate.acceptToggle()) bubble = bubble.toggle(Bubble.REASONING)
-                        },
-                    )
-                    AppMenu(
-                        expanded = bubble == Bubble.REASONING,
-                        onDismissRequest = {
-                            bubbleGate.markClosed()
-                            bubble = Bubble.NONE
-                        },
-                        width = ReasoningBubbleWidth,
-                        alignEnd = true,
-                        bouncy = true,
-                    ) {
-                        reasoningPanel()
-                    }
+                // 录音与输入框长按分离；已有文字时也能继续口述。
+                if (canRecord && voice.available) {
+                    key(voice) { VoiceButton(voice, onVoiceStart) }
+                    Spacer(Modifier.width(6.dp))
                 }
-                Spacer(Modifier.width(6.dp))
 
                 /*
                  * 附件入口。图标是**圆圈加号**（⊕），与顶栏的「新建对话」区分开 ——
@@ -624,7 +623,7 @@ fun InputBar(
                 if (canAttach) {
                     val spin by animateFloatAsState(
                         targetValue = if (attachPanelOpen) 45f else 0f,
-                        animationSpec = tween(200, easing = MotionEasing),
+                        animationSpec = spring(dampingRatio = 0.70f, stiffness = 610f),
                         label = "attachSpin",
                     )
                     /*
@@ -696,7 +695,7 @@ fun InputBar(
                 ) {
                     SendButton(
                         streaming = streaming,
-                        enabled = sendable,
+                        enabled = sendable && ready && (streaming || voice.take == null),
                         onClick = { if (streaming) onStop() else onSend() },
                     )
                 }
@@ -708,8 +707,8 @@ fun InputBar(
 /** 输入栏第二行的统一控件高度。 */
 private val RowButtonSize = 32.dp
 
-/** 第二行能开的四张小浮层 —— 同时只有一张。 */
-private enum class Bubble { NONE, CONTEXT, MODEL, APPROVAL, REASONING }
+/** 第二行能开的三张小浮层 —— 同时只有一张。 */
+private enum class Bubble { NONE, CONTEXT, MODEL, APPROVAL }
 
 private fun Bubble.toggle(target: Bubble): Bubble = if (this == target) Bubble.NONE else target
 
@@ -732,6 +731,7 @@ private fun Bubble.toggle(target: Bubble): Bubble = if (this == target) Bubble.N
  */
 @Composable
 private fun ApprovalChip(
+    compact: Boolean,
     label: String,
     alert: Boolean,
     expanded: Boolean,
@@ -778,7 +778,7 @@ private fun ApprovalChip(
             tint = content,
             modifier = Modifier.size(14.dp),
         )
-        Text(
+        if (!compact) Text(
             text = label.ifBlank { title },
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
             color = content,
@@ -814,7 +814,7 @@ private fun ModelChip(
      */
     val chevron by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(160),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 760f),
         label = "modelChevron",
     )
 
@@ -846,7 +846,7 @@ private fun ModelChip(
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 100.dp),
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 112.dp),
         )
         Icon(
             imageVector = AppIcons.ChevronDown,
@@ -938,9 +938,7 @@ private fun SendButton(
     Box(
         modifier = Modifier
             .size(RowButtonSize)
-            .clip(CircleShape)
-            .background(background)
-            .clickable(enabled = enabled, onClick = onClick),
+            .bounceClick(CircleShape, background, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

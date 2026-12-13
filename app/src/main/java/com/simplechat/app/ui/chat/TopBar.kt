@@ -35,6 +35,8 @@ import com.simplechat.app.ui.common.AppMenu
 import com.simplechat.app.ui.common.AppMenuDivider
 import com.simplechat.app.ui.common.AppMenuItem
 import com.simplechat.app.ui.common.OverlayGate
+import com.simplechat.app.ui.common.bounceClick
+import com.simplechat.app.ui.common.BounceScale
 
 /**
  * 顶栏：`☰` 标题 ｜ 新建对话 · 更多。
@@ -158,6 +160,7 @@ fun ChatTopBar(
             )
             AppMenu(
                 expanded = moreOpen,
+                bouncy = true,
                 onDismissRequest = {
                     moreGate.markClosed()
                     moreOpen = false
@@ -221,8 +224,7 @@ private fun TopBarAction(
     Box(
         modifier = Modifier
             .size(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .bounceClick(CircleShape, pressedScale = BounceScale.Tile, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

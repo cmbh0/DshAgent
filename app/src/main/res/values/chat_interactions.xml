@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mode_work">工作</string>
+    <string name="mode_companion">伙伴</string>
+    <string name="mode_work_hint">可按当前审批设置使用工具</string>
+    <string name="mode_companion_hint">只聊天，不调用工具</string>
+    <string name="mode_companion_empty">今天想聊点什么？</string>
+    <string name="mode_companion_prompt">以自然、温和的聊天伙伴身份回应。先倾听，再根据对方的需要提出建议。当前仅可对话，不要声称已执行任何操作。</string>
+    <string name="mode_switch_wait">回复结束后可切换模式</string>
+    <string name="voice_tap_hint">轻点录音，或按住说话、上滑取消</string>
+    <string name="voice_hold_hint">松手结束，上滑取消</string>
+    <string name="voice_cancel_hint">松手取消，下滑继续</string>
+    <string name="voice_tap_stop">正在聆听，再点一次结束</string>
+    <string name="voice_finishing">正在识别…</string>
+    <string name="voice_result_ready">已识别，松手填入草稿</string>
+    <string name="voice_permission_ready">已获麦克风权限，请再按住说话</string>
+    <string name="voice_discard">放弃本次录音</string>
+    <string name="voice_description">使用系统语音识别，结果只填入草稿。系统服务可能联网处理语音。</string>
+    <string name="menu_fast_mode">快速模式</string>
+    <string name="menu_fast_hint">仅在服务商支持 fast 参数时开启</string>
+    <string name="hist_companion">伙伴对话</string>
+</resources>

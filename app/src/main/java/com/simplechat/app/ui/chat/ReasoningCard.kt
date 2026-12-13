@@ -12,8 +12,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,14 +38,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,10 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
@@ -71,17 +61,6 @@ import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.theme.LocalChatColors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-
-/*
- * 思考强度：输入栏右侧的一颗按钮 + 点开的一张滑块卡片。
- *
- * 它原先藏在模型浮层的「模型参数」折叠行里：换一次档位要点模型胶囊、
- * 点「模型参数」、再拖一条 20dp 高的细滑块，三步。而「这一句要不要多想一会儿」
- * 是每发一条消息都可能改的决定，该和发送键待在一起、一步到位。
- */
-
-/** 思考强度浮层的宽度。 */
-val ReasoningBubbleWidth = 268.dp
 
 /**
  * 滑块上的档位，索引即位置：最左是「关闭」，往右五档越想越久。
@@ -107,71 +86,6 @@ private fun reasoningHint(level: ReasoningLevel): String = stringResource(
         ReasoningLevel.MAX -> R.string.reasoning_desc_max
     },
 )
-
-/**
- * 输入栏右侧的「思考强度」按钮。
- *
- * 和旁边的 ⊕ 同一个尺寸、同一种描边圆。当前档位画成**压在描边上的一段弧**：
- * 关 = 没有弧，max = 一整圈。不点开也看得出现在开没开、开得多大；
- * 写成文字（「xhigh」）的话这颗按钮会比发送键还宽。
- */
-@Composable
-fun ReasoningChip(
-    level: ReasoningLevel,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalChatColors.current
-    val accent = MaterialTheme.colorScheme.primary
-    val on = level.enabled
-    val stop = reasoningStopOf(level)
-    val sweep by animateFloatAsState(
-        targetValue = stop / ReasoningStops.lastIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 260f),
-        label = "reasoningArc",
-    )
-    val description = stringResource(R.string.reasoning_chip_desc, level.label)
-    val ring = colors.outline
-
-    Box(
-        modifier = modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .background(if (expanded) colors.capsuleSelected else Color.Transparent)
-            .clickable(onClick = onClick)
-            .drawBehind {
-                val stroke = 1.dp.toPx()
-                val arcStroke = 2.dp.toPx()
-                // 底圈：与 ⊕ 同一根描边
-                drawCircle(color = ring, radius = size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
-                if (sweep > 0.001f) {
-                    val inset = arcStroke / 2f
-                    drawArc(
-                        color = accent,
-                        startAngle = -90f,
-                        sweepAngle = 360f * sweep.coerceIn(0f, 1f),
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                        style = Stroke(width = arcStroke, cap = StrokeCap.Round),
-                    )
-                }
-            }
-            .semantics {
-                contentDescription = description
-                role = Role.Button
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = AppIcons.Brain,
-            contentDescription = null,
-            tint = if (on) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-            modifier = Modifier.size(17.dp),
-        )
-    }
-}
 
 /**
  * 思考强度卡片：标题 + 当前档位、一条滑块、一句说明。
@@ -203,7 +117,7 @@ fun ReasoningCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -251,7 +165,7 @@ fun ReasoningCard(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(4.dp))
 
         EffortTrack(
             stop = stop,
@@ -282,7 +196,7 @@ fun ReasoningCard(
             )
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
 
         // 固定两行高：说明有长有短，不占位的话每换一档卡片都会跳一下
         Box(modifier = Modifier.heightIn(min = 34.dp)) {

@@ -475,13 +475,11 @@ class ChatViewModel(
      */
     private var pendingProactiveNudge: String? = null
 
-    /**
-     * Agent 模式。开着时这一轮走 [AgentRunner]（多轮 + 工具），关着走普通流式。
-     *
-     * 做成 `mutableStateOf` 而不是普通字段：输入栏的工具条要立刻变色响应。
-     */
-    var agentMode by mutableStateOf(false)
-        private set
+    /** 工作模式才挂载工具。按会话读取，刷新全局设置不会把伙伴模式切回去。 */
+    val agentMode: Boolean get() = settings.mode.usesTools
+
+    val canSwitchMode: Boolean
+        get() = !switching && !isStreaming && sendQueue.none { it.conversationId == currentConversationId }
 
     /**
      * 工具审批预设。
@@ -732,14 +730,6 @@ class ChatViewModel(
         retention = value.retention
         proactiveChance = value.proactiveChance
         proactiveIdleMinutes = value.proactiveIdleMinutes
-        /*
-         * Agent 模式**恒为开**。
-         *
-         * 设置里那一项已经删了，如果这里还去读 prefs，那些曾经关过一次的用户
-         * 会永远停在"所有工具都不挂"的状态 —— 而界面上再也没有地方能改回来。
-         * 输入栏那颗胶囊仍然能临时关（只影响本次运行），但冷启动一定回到开。
-         */
-        agentMode = true
         approvalMode = ApprovalMode.fromId(value.approvalModeId)
         profileName = value.userName
         profileAvatar = value.userAvatar
@@ -1033,6 +1023,9 @@ class ChatViewModel(
          * 另一个会话的内容，那时再读就会把 A 的设置写进 B。
          */
         val conversationId = currentConversationId
+        if (conversationId != null && next.mode != previous.mode) {
+            viewModelScope.launch { repository.setConversationMode(conversationId, next.mode) }
+        }
         val promptChanged = next.systemPrompt != previous.systemPrompt
         val presetsChanged = next.enabledPresetIds != previous.enabledPresetIds
         if (conversationId != null && (promptChanged || presetsChanged)) {
@@ -1087,10 +1080,10 @@ class ChatViewModel(
 
     // ── 发送 ──────────────────────────────────────────────
 
-    fun send(prompt: String, attachments: List<Attachment> = emptyList()) {
+    fun send(prompt: String, attachments: List<Attachment> = emptyList()): Boolean {
         val text = prompt.trim()
         // 允许「只有附件、没有文字」—— 丢一张图进来说"看看这个"是最自然的用法
-        if (text.isEmpty() && attachments.isEmpty()) return
+        if (text.isEmpty() && attachments.isEmpty()) return false
 
         /*
          * 正在生成 = **排队**，不是丢弃。
@@ -1105,12 +1098,12 @@ class ChatViewModel(
                 text = text,
                 attachments = attachments,
             )
-            return
+            return true
         }
 
         if (!stored.hasKey && providerKind.requiresApiKey) {
             banner = Res.get(R.string.error_no_api_key)
-            return
+            return false
         }
 
         /*
@@ -1120,7 +1113,7 @@ class ChatViewModel(
          */
         if (stored.modelId.isBlank()) {
             banner = Res.get(R.string.error_no_model)
-            return
+            return false
         }
 
         banner = null
@@ -1171,13 +1164,8 @@ class ChatViewModel(
                 model = settings.model.id,
             )
 
-            /*
-             * `@` 引用：先解析，再用它决定这一轮走不走 Agent。
-             *
-             * 用户 @ 了技能 / MCP 就是"这活儿要工具"，哪怕总开关是关的 ——
-             * 让他为了用一次工具先去设置里打开开关，是把入口藏起来。
-             */
-            val mentions = Mentions.parse(text)
+            // 伙伴模式只聊天，粘贴带 @ 的旧消息也不会连接 MCP 或启用工具。
+            val mentions = if (agentMode) Mentions.parse(text) else emptyList()
             mentions.filter { it.kind == MentionKind.MCP }.forEach { ref ->
                 McpStore.servers.value.firstOrNull { it.id == ref.key && it.enabled }?.let { server ->
                     // 点名了就连上：不连的话那族工具根本不存在，@ 就成了摆设。
@@ -1186,12 +1174,13 @@ class ChatViewModel(
                 }
             }
 
-            if (agentMode || mentions.isNotEmpty()) {
+            if (agentMode) {
                 startAgentStream(conversationId, assistantId, mentions)
             } else {
                 startStream(conversationId, assistantId)
             }
         }
+        return true
     }
 
     /**
@@ -2748,9 +2737,9 @@ class ChatViewModel(
         viewModelScope.launch { settingsStore.setReasoningLevel(next.name) }
     }
 
-    fun toggleAgentMode(enabled: Boolean) {
-        agentMode = enabled
-        viewModelScope.launch { settingsStore.setAgentMode(enabled) }
+    fun pickConversationMode(mode: ConversationMode) {
+        if (!canSwitchMode || mode.activeMode == settings.mode.activeMode) return
+        updateSettings(settings.copy(mode = mode.activeMode))
     }
 
     /** Agent 的说明：工具使用规范 + 工作区说明 + 已启用技能的目录 + 本轮被 @ 的能力。 */

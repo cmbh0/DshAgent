@@ -127,6 +127,9 @@ class ChatRepository(private val db: AppDatabase, private val context: Context) 
             systemPrompt.trim().takeIf { it.isNotBlank() },
         )
 
+    suspend fun setConversationMode(conversationId: String, mode: ConversationMode) =
+        conversations.setMode(conversationId, mode.toStorage())
+
     /** 单独写"启用哪几条预设"。与提示词分开写，两者不会互相覆盖。 */
     suspend fun setConversationPresets(conversationId: String, presetIds: List<String>) =
         writePresetLinks(conversationId, presetIds)

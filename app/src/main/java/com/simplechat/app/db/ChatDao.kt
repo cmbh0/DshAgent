@@ -69,6 +69,9 @@ interface ConversationDao {
     @Query("UPDATE conversations SET workspaceKind = :kind, workspaceLabel = :label WHERE id = :id")
     suspend fun setWorkspace(id: String, kind: String, label: String)
 
+    @Query("UPDATE conversations SET mode = :mode WHERE id = :id")
+    suspend fun setMode(id: String, mode: String)
+
     @Query("UPDATE conversations SET pinned = :pinned, pinnedAt = :pinnedAt WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean, pinnedAt: Long?)
 

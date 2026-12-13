@@ -139,7 +139,7 @@ val MenuShape = RoundedCornerShape(20.dp)
 val ContainerShape = RoundedCornerShape(28.dp)
 
 /** 消息气泡：靠近发出侧的一角收紧，给内容一个方向感。 */
-val BubbleShapeOut = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+val BubbleShapeOut = RoundedCornerShape(21.dp, 21.dp, 6.dp, 21.dp)
 val BubbleShapeIn = RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp)
 
 // ══════════════════════════════════════════════════════════
@@ -805,7 +805,8 @@ private class AppMenuPositionProvider(
             touchPoint != null -> anchorBounds.top + touchPoint.y + gapPx
             else -> anchorBounds.bottom + gapPx
         }
-        val cardY = if (belowY + cardHeight <= maxY + bleedPx) {
+        // maxY 已经减去卡片高度。重复扣除会把本来放得下的菜单翻到手指上方。
+        val cardY = if (belowY <= maxY) {
             belowY
         } else {
             // 翻到上方：长按模式下以落点为准，否则以锚点顶部为准
@@ -1001,6 +1002,7 @@ fun AppMenu(
                 progress.animateTo(1f, tween(MenuAnimMs, easing = MotionEasing))
             }
         } else {
+            if (!mounted) return@LaunchedEffect
             // 收起比展开更快：关的时候用户已经在看别处了，多留一帧都是拖
             progress.animateTo(0f, tween(90, easing = MotionEasing))
             mounted = false
@@ -1044,7 +1046,11 @@ fun AppMenu(
                     }
                     scaleX = s
                     scaleY = s
-                    alpha = (0.85f + 0.15f * progress.value).coerceIn(0f, 1f)
+                    alpha = if (expanded) {
+                        (0.85f + 0.15f * progress.value).coerceIn(0f, 1f)
+                    } else {
+                        progress.value.coerceIn(0f, 1f)
+                    }
                     /*
                      * 支点 = **贴着手指的那个角**。
                      *
@@ -1104,8 +1110,7 @@ fun AppMenuItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(MenuItemHeight)
-                .clip(SoftShape)
-                .clickable(onClick = onClick)
+                .bounceClick(shape = SoftShape, onClick = onClick)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),

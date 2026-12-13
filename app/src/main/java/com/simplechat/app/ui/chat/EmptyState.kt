@@ -2,6 +2,7 @@ package com.simplechat.app.ui.chat
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import com.simplechat.app.ui.common.bounceClick
 fun EmptyState(
     modifier: Modifier = Modifier,
     iconPath: String? = "",
+    greeting: String = stringResource(R.string.empty_greeting),
     onPickIcon: (() -> Unit)? = null,
     onResetIcon: (() -> Unit)? = null,
 ) {
@@ -74,7 +76,7 @@ fun EmptyState(
         Spacer(Modifier.size(20.dp))
 
         Text(
-            text = stringResource(R.string.empty_greeting),
+            text = greeting,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
@@ -134,10 +136,12 @@ private fun HomeIconBadge(
         }
     }
 
-    // 第一次有东西可画时淡入；之后换图（Brand ↔ Custom）直接切，不再闪一下
-    val appear = remember { Animatable(if (art == HomeIconArt.Pending) 0f else 1f) }
-    LaunchedEffect(art != HomeIconArt.Pending) {
-        if (art != HomeIconArt.Pending) appear.animateTo(1f, tween(durationMillis = 140))
+    // 图片真正就绪时再入场。只变图层，不改变空态占位或正在升起的键盘位置。
+    val appear = remember(iconPath) { Animatable(0f) }
+    LaunchedEffect(art) {
+        if (art != HomeIconArt.Pending) {
+            appear.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 510f))
+        }
     }
 
     var menuOpen by remember { mutableStateOf(false) }
@@ -148,7 +152,11 @@ private fun HomeIconBadge(
         Box(
             modifier = Modifier
                 .size(HomeIconSize)
-                .graphicsLayer { alpha = appear.value }
+                .graphicsLayer {
+                    alpha = (appear.value * 1.5f).coerceIn(0f, 1f)
+                    scaleX = 0.84f + appear.value * 0.16f
+                    scaleY = scaleX
+                }
                 .then(
                     if (onPick != null) {
                         Modifier.bounceClick(
@@ -187,6 +195,7 @@ private fun HomeIconBadge(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 alignEnd = false,
+                bouncy = true,
             ) {
                 AppMenuItem(
                     label = changeLabel,

@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -156,6 +157,8 @@ fun RootScreen() {
     val conversations by historyViewModel.conversations.collectAsStateWithLifecycle()
     val searchHits by historyViewModel.searchHits.collectAsStateWithLifecycle()
     val drawerState = rememberSlideDrawerState()
+    val drawerVisible by remember(drawerState) { derivedStateOf { drawerState.isOpen } }
+    val historyListState = rememberLazyListState()
 
     /*
      * `rememberSaveable` 而不是 `remember`：换语言是 `recreate()` 整页重建，
@@ -245,7 +248,7 @@ fun RootScreen() {
      * 是 disabled，事件一路落空到 Activity → 直接 `finish()`，用户被丢出 App。
      * （旧版本同样如此，只是没人从抽屉里按过返回键。）
      */
-    BackHandler(enabled = drawerState.isOpen) {
+    BackHandler(enabled = drawerVisible) {
         closeDrawer()
     }
 
@@ -263,6 +266,15 @@ fun RootScreen() {
             if (open) {
                 keyboard?.hide()
                 focusManager.clearFocus()
+            } else {
+                // 手势收起和点选一样退出多选/搜索，不能留下不可见的返回键拦截。
+                historyViewModel.exitSelection()
+                if (searchMode) {
+                    historyViewModel.updateQuery("")
+                    searchMode = false
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                }
             }
         }
     }
@@ -280,14 +292,6 @@ fun RootScreen() {
         label = "sheetFraction",
     )
 
-    /*
-     * 侧边栏：**覆盖在主页面上**，页面原地不动，规格照官方 chat-demo。
-     *
-     * 主页面原样（不缩放、不位移、不变窄），抽屉从左滑出盖住大部分；
-     * 没有蒙版、没有投影，只有一档底色差和一条 1px 右边框
-     * （见 `SlideDrawer` 的类注释）。拖动 / 点空白 / 返回键三条路径
-     * 都走同一个状态。
-     */
     /*
      * 引导打开时把**整个主界面**（含抽屉）做一次高斯模糊。
      *
@@ -338,6 +342,7 @@ fun RootScreen() {
                                 historyViewModel.updateQuery("")
                                 searchMode = false
                                 closeDrawer()
+                                route = Route.CHAT
                                 chatViewModel.openConversation(conversation.id)
                             },
                             onRename = { renameTarget = it },
@@ -346,6 +351,16 @@ fun RootScreen() {
                         )
                     } else {
                         HistoryDrawerContent(
+                            listState = historyListState,
+                            mode = chatViewModel.settings.mode.activeMode,
+                            canSwitchMode = chatViewModel.canSwitchMode,
+                            onModeChange = chatViewModel::pickConversationMode,
+                            onStartSelection = { historyViewModel.enterSelection() },
+                            onNewChat = {
+                                closeDrawer()
+                                route = Route.CHAT
+                                chatViewModel.newConversation()
+                            },
                             conversations = conversations,
                             currentConversationId = chatViewModel.currentConversationId,
                             selectionMode = historyViewModel.selectionMode,
@@ -353,6 +368,7 @@ fun RootScreen() {
                             onSearchClick = { searchMode = true },
                             onClick = { conversation ->
                                 closeDrawer()
+                                route = Route.CHAT
                                 chatViewModel.openConversation(conversation.id)
                             },
                             onEnterSelection = { historyViewModel.enterSelection(it.id) },
@@ -362,6 +378,7 @@ fun RootScreen() {
                             onDelete = { deleteTarget = it },
                             onOpenChatSettings = { conversation ->
                                 closeDrawer()
+                                route = Route.CHAT
                                 chatViewModel.openConversation(conversation.id)
                                 chatViewModel.requestPanel(
                                     com.simplechat.app.ui.chat.InputPanelState.SETTINGS,
@@ -424,6 +441,7 @@ fun RootScreen() {
                         Route.CHAT -> ChatScreen(
                             vm = chatViewModel,
                             onOpenDrawer = { drawerState.open(scope) },
+                            drawerVisible = drawerVisible || route != Route.CHAT || showOnboarding,
                             onNewConversation = {
                                 chatViewModel.newConversation()
                             },

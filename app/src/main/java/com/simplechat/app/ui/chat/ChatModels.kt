@@ -7,19 +7,14 @@ import com.simplechat.app.agent.Artifacts
 import com.simplechat.app.data.Res
 import com.simplechat.app.net.ModelInfo
 
-/**
- * 会话模式。由「创作模式 / 扮演模式」的差异驱动系统提示词模板与空态文案。
- *
- * - [CREATIVE] 创作模式：AI 作为写作助手产出台词与正文
- * - [ROLEPLAY] 扮演模式：AI 扮演角色，以对话与动作推进剧情
- *
- * 文案（名称 / 空态标题 / 说明）随界面语言取（`mode_*`）。
- */
+/** 在已有 mode 列中保存。历史 CREATIVE / ROLEPLAY 仍按以前的工作模式处理。 */
 enum class ConversationMode(
     @StringRes private val titleRes: Int,
     @StringRes private val emptyTitleRes: Int,
     @StringRes private val captionRes: Int,
 ) {
+    WORK(R.string.mode_work, R.string.empty_greeting, R.string.mode_work_hint),
+    COMPANION(R.string.mode_companion, R.string.mode_companion_empty, R.string.mode_companion_hint),
     CREATIVE(
         titleRes = R.string.mode_creative_title,
         emptyTitleRes = R.string.mode_creative_empty,
@@ -32,6 +27,8 @@ enum class ConversationMode(
     ),
     ;
 
+    val usesTools: Boolean get() = this != COMPANION
+    val activeMode: ConversationMode get() = if (usesTools) WORK else COMPANION
     val title: String get() = Res.get(titleRes)
 
     val emptyTitle: String get() = Res.get(emptyTitleRes)
@@ -113,7 +110,7 @@ data class Preset(
  */
 @Immutable
 data class ConversationSettings(
-    val mode: ConversationMode = ConversationMode.CREATIVE,
+    val mode: ConversationMode = ConversationMode.WORK,
     /** 会话级补充提示词，与预设拼接后构成最终系统提示词。 */
     val systemPrompt: String = "",
     /**
@@ -179,6 +176,7 @@ data class ConversationSettings(
     fun composedSystemPrompt(presets: List<Preset>): String {
         val enabled = enabledPresetIds.toSet()
         val parts = buildList {
+            if (mode == ConversationMode.COMPANION) add(Res.get(R.string.mode_companion_prompt))
             if (persona.isNotBlank()) add(persona.trim())
             presets.forEach { preset ->
                 if (preset.id in enabled) {

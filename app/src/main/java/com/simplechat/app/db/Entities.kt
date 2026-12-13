@@ -16,7 +16,7 @@ import androidx.room.PrimaryKey
 data class ConversationEntity(
     @PrimaryKey val id: String,
     val title: String,
-    /** CREATIVE | ROLEPLAY */
+    /** WORK | COMPANION；旧备份保留 CREATIVE | ROLEPLAY */
     val mode: String,
     /**
      * 会话建立时的服务商 / 模型。

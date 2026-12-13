@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -84,7 +85,7 @@ import kotlin.math.roundToInt
 // ══════════════════════════════════════════════════════════
 
 /** 模型浮层宽度：够放「名字 + id」两列，又不至于在小屏上顶到边。 */
-val ModelBubbleWidth = 248.dp
+val ModelBubbleWidth = 288.dp
 
 @Composable
 fun ModelMiniPanel(
@@ -92,6 +93,7 @@ fun ModelMiniPanel(
     onSettingsChange: (ConversationSettings) -> Unit,
     models: List<ModelInfo>,
     onRefreshModels: () -> Unit,
+    showFastMode: Boolean = false,
     refreshing: Boolean = false,
     hint: String? = null,
     /** 右上角加号：打开"选择模型"对话框（挑选气泡里出现哪些）。 */
@@ -176,7 +178,12 @@ fun ModelMiniPanel(
         )
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.60f)
+            .verticalScroll(rememberScrollState()),
+    ) {
 
         /*
          * 顶行：当前模型的图标 + 名字，右边两颗按钮 —— **刷新** 和 **加号**。
@@ -238,6 +245,26 @@ fun ModelMiniPanel(
             )
         }
 
+        MiniDivider()
+        ReasoningCard(
+            level = settings.reasoningLevel,
+            onLevelChange = { onSettingsChange(settings.copy(reasoningLevel = it)) },
+        )
+        if (showFastMode) {
+            MiniSwitchRow(
+                label = stringResource(R.string.menu_fast_mode),
+                checked = settings.fast,
+                onCheckedChange = { onSettingsChange(settings.copy(fast = it)) },
+            )
+            Text(
+                text = stringResource(R.string.menu_fast_hint),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = colors.placeholder,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            )
+        }
+        MiniDivider()
+
         // ── 模型列表（按供应商折叠）─────────────────────────
         if (groups.all { it.models.isEmpty() }) {
             Text(
@@ -249,7 +276,7 @@ fun ModelMiniPanel(
         } else {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 232.dp)
+                    .heightIn(max = 196.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 groups.forEach { group ->
@@ -390,10 +417,6 @@ fun ModelMiniPanel(
             }
         }
 
-        /*
-         * 思考开关与档位不在这张纸片里了：它们搬到了输入栏右侧那颗「思考强度」
-         * 按钮上（见 ReasoningCard.kt）。这里只管「用哪个模型」。
-         */
     }
 }
 

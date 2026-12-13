@@ -29,6 +29,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +68,14 @@ fun <T> SegmentedSwitch(
     label: (T) -> String,
     modifier: Modifier = Modifier,
     icon: (T) -> ImageVector? = { null },
+    enabled: Boolean = true,
 ) {
     require(options.isNotEmpty()) { "SegmentedSwitch 至少需要一个选项" }
 
     val colors = LocalChatColors.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val select by rememberUpdatedState(onSelect)
 
     val pill = RoundedCornerShape(percent = 50)
     val indicator = remember { Animatable(0f) }
@@ -93,7 +101,8 @@ fun <T> SegmentedSwitch(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(46.dp)
+            .alpha(if (enabled) 1f else 0.65f)
             .clip(pill)
             .border(1.dp, colors.outline, pill)
             .padding(3.dp)
@@ -102,8 +111,8 @@ fun <T> SegmentedSwitch(
             // 越过 touch slop 后由这里消费 → clickable 自动取消。
             // 之前把拖动层盖在最上面，点击能否穿透全靠事件分发细节，不可靠 ——
             // 表现就是"只能拖、点不动"。
-            .pointerInput(segmentWidthPx, options.size) {
-                if (segmentWidthPx <= 0f) return@pointerInput
+            .pointerInput(segmentWidthPx, options, enabled, selectedIndex) {
+                if (!enabled || segmentWidthPx <= 0f) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { dragging = true },
                     onDragCancel = {
@@ -116,7 +125,7 @@ fun <T> SegmentedSwitch(
                         val target = (indicator.value / segmentWidthPx)
                             .roundToInt()
                             .coerceIn(0, maxIndex)
-                        onSelect(options[target])
+                        select(options[target])
                         scope.launch { snap(indicator, target * segmentWidthPx) }
                     },
                     onHorizontalDrag = { change, delta ->
@@ -157,8 +166,8 @@ fun <T> SegmentedSwitch(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(pill)
-                        .clickable { onSelect(option) },
+                        .semantics { this.selected = isSelected }
+                        .bounceClick(pill, enabled = enabled, role = Role.RadioButton) { select(option) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
@@ -173,6 +182,8 @@ fun <T> SegmentedSwitch(
                     }
                     Text(
                         text = label(option),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )

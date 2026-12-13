@@ -56,6 +56,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -161,24 +163,6 @@ private const val SwitchLoadTimeoutMs = 2_000L
 private const val DraftSaveDelayMs = 400L
 
 /**
- * 输入栏**下面**那条渐变的高度（从屏幕底边往上量）。
- *
- * 只盖底部一条：正文滚到底就在这里化开。输入栏以上不铺任何遮罩 ——
- * 那会把正在读的字从中间洗掉。
- *
- * 36dp 那档太窄：深色页面上几乎看不出过渡，正文像被硬边切了一刀。
- * 放到 64dp 才有"化开"的感觉，也才够盖住输入栏圆角外那圈空隙。
- */
-private val BottomFadeHeight = 64.dp
-
-/**
- * 淡出带整体下移量：正文多留一点实字，贴着输入栏才淡完（尾段落在输入栏背后）。
- *
- * 取 0：羽化从**输入栏顶边**起算，不分走正文的可见高度。
- */
-private val BottomFadeDrop = 0.dp
-
-/**
  * 对话主界面。
  *
  * 消息与流式全部由 [ChatViewModel] 驱动；本文件只负责布局与交互。
@@ -190,6 +174,7 @@ private const val AutoTxtChars = 4000
 fun ChatScreen(
     vm: ChatViewModel,
     onOpenDrawer: () -> Unit,
+    drawerVisible: Boolean = false,
     onNewConversation: () -> Unit,
     onOpenWorkspace: () -> Unit = {},
     /**
@@ -319,6 +304,7 @@ fun ChatScreen(
     var editingMessage by remember { mutableStateOf<UiMessage?>(null) }
     var aiEditTarget by remember { mutableStateOf<UiMessage?>(null) }
     var inputBeforeEdit by remember { mutableStateOf("") }
+    var attachmentsBeforeEdit by remember { mutableStateOf<List<Attachment>>(emptyList()) }
 
     /** 待发送附件（图片 / 纯文本文件）。 */
     var pending by remember { mutableStateOf<List<Attachment>>(emptyList()) }
@@ -327,13 +313,7 @@ fun ChatScreen(
     /** 附件相关的报错。与网络错误分开 —— 后者是 vm.banner，语义不同。 */
     var attachError by remember { mutableStateOf<String?>(null) }
 
-    /*
-     * ── 朗读 ────────────────────────────────────────────
-     *
-     * 语音输入（麦克风 / 长按说话）已整条移除：它要抢输入框的长按语义，
-     * 在中文输入法下选词、移动光标都会被它打断，实际并不好用。
-     * 这里只留朗读，它不占输入区。
-     */
+    // 朗读和语音输入共用这一条提示。只有输入栏的麦克风按钮能开始识别。
     var speechError by remember { mutableStateOf<String?>(null) }
     // 音色 / 通道 / 自定义 API 都来自设置：设置里换一个，回到对话页立即生效
     val speaker = rememberSpeechOutput(
@@ -395,6 +375,8 @@ fun ChatScreen(
     val pendingByConversation = remember { mutableStateMapOf<String, List<Attachment>>() }
     val editingByConversation = remember { mutableStateMapOf<String, UiMessage?>() }
     val draftBeforeEditByConversation = remember { mutableStateMapOf<String, String>() }
+    val editedTextByConversation = remember { mutableStateMapOf<String, String>() }
+    val attachmentsBeforeEditByConversation = remember { mutableStateMapOf<String, List<Attachment>>() }
     var composerOwner by remember { mutableStateOf<String?>(null) }
 
     /*
@@ -412,17 +394,23 @@ fun ChatScreen(
             pendingByConversation[previous] = pending
             editingByConversation[previous] = editingMessage
             draftBeforeEditByConversation[previous] = inputBeforeEdit
+            attachmentsBeforeEditByConversation[previous] = attachmentsBeforeEdit
+            if (editingMessage != null) editedTextByConversation[previous] = input
+            else editedTextByConversation.remove(previous)
         }
         // ② 取来这一份：草稿走库（进程被杀也还在），其余是瞬时状态、留在内存
-        input = vm.loadDraft(composerKey).orEmpty()
+        input = editedTextByConversation[composerKey] ?: vm.loadDraft(composerKey).orEmpty()
         pending = pendingByConversation[composerKey].orEmpty()
         editingMessage = editingByConversation[composerKey]
         inputBeforeEdit = draftBeforeEditByConversation[composerKey].orEmpty()
+        attachmentsBeforeEdit = attachmentsBeforeEditByConversation[composerKey].orEmpty()
         composerOwner = composerKey
 
         // ③ 这些是"指向某条消息"的瞬时状态 —— 跨会话留着是危险的，一律清掉
         aiEditTarget = null
         deleteTarget = null
+        rewindTarget = null
+        speechError = null
         viewingImage = null
         attachError = null
         panel = InputPanelState.NONE
@@ -471,7 +459,9 @@ fun ChatScreen(
     fun cancelEdit() {
         editingMessage = null
         input = inputBeforeEdit
-        pending = emptyList()
+        pending = attachmentsBeforeEdit
+        inputBeforeEdit = ""
+        attachmentsBeforeEdit = emptyList()
     }
 
     /*
@@ -938,8 +928,14 @@ fun ChatScreen(
          *
          * `isAtBottom()` 在这里读到的是**上一次布局**的结果 = 变化前的状态，正是要的。
          */
-        if (listState.isAtBottom()) {
-            scope.launch { listState.scrollToBottom() }
+        if (padDelta > 0 && !detached && !switchingConversation && !vm.switching &&
+            !listState.isScrollInProgress && listState.isAtBottom() && listState.layoutInfo.totalItemsCount > 0
+        ) {
+            // IME 连续改变高度时，在同一轮测量里补位。不要逐帧启动互相取消的 scroll 协程。
+            listState.requestScrollToItem(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset + padDelta,
+            )
         }
     }
 
@@ -1061,9 +1057,11 @@ fun ChatScreen(
         // 换会话 = 换了一份完全不同的内容，跟随状态一律重置
         pathAnchor = null
         pathRebuilding = false
+        detached = false
 
         if (id == null) {
             switchingConversation = false
+            loadingConversation = false
             dissolve.snapTo(1f)
             curtainFor = null
             return@LaunchedEffect
@@ -1262,7 +1260,7 @@ fun ChatScreen(
             workspaceLabel = cloudLabel
                 ?: workspaceInfo.label.takeIf { it.isNotBlank() }
                 ?: Res.get(R.string.workspace_title),
-            workspaceMode = workspaceMode,
+            workspaceMode = if (vm.agentMode) workspaceMode else stringResource(R.string.mode_companion_hint),
             onOpenWorkspace = {
                 dismissInput()
                 panel = InputPanelState.NONE
@@ -1332,7 +1330,10 @@ fun ChatScreen(
                     // 点消息区空白处收键盘；不消费事件，气泡照常可点
                     .dismissKeyboardOnTouch()
             ) {
-                if (vm.messages.isEmpty()) {
+                // 旧列表仍在 ViewModel 中等待新路径读取；此时不能将它挂载到新列表状态。
+                if (vm.switching) {
+                    Spacer(Modifier.fillMaxSize())
+                } else if (vm.messages.isEmpty()) {
                     // 空态也要避开输入栏，否则"一起创作吧"会压在输入框上
                     Box(
                         modifier = Modifier
@@ -1342,6 +1343,7 @@ fun ChatScreen(
                         EmptyState(
                             modifier = Modifier.align(Alignment.Center),
                             iconPath = vm.homeIcon,
+                            greeting = vm.settings.mode.activeMode.emptyTitle,
                             onPickIcon = homeIconActions.pick,
                             onResetIcon = homeIconActions.reset,
                         )
@@ -1428,7 +1430,10 @@ fun ChatScreen(
                         },
                         onEdit = { message ->
                             if (message.role == MessageRole.USER) {
-                                if (editingMessage == null) inputBeforeEdit = input
+                                if (editingMessage == null) {
+                                    inputBeforeEdit = input
+                                    attachmentsBeforeEdit = pending
+                                }
                                 editingMessage = message
                                 input = message.content
                                 // 附件跟着进输入栏 —— 改错别字不该顺手把图丢了
@@ -1609,44 +1614,26 @@ fun ChatScreen(
                 )
             }
 
-            /*
-             * 输入栏**下面**那一层渐变：只铺屏幕最底部的一条，正文滚到这里就化开。
-             *
-             * 输入栏以上**一律不铺** —— 之前那层从输入栏顶边往上羽化的带子，
-             * 会把正在读的那行字从中间洗掉，比硬边还难看。正文应该一直清晰到
-             * 输入栏的边，然后被输入栏自己盖住。
-             */
-            if (inputAreaHeight > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(BottomFadeHeight)
-                        .background(
-                            Brush.verticalGradient(
-                                /*
-                                 * 起点不透明 0 而是 0.28，末段再收满：
-                                 * 两段线性的渐变在中间那一段太"透"，正文走到这里
-                                 * 会有半截字一直若隐若现。加中间站之后是**越往下越实**，
-                                 * 而不是"忽然开始变淡"。
-                                 */
-                                colorStops = arrayOf(
-                                    0f to colors.pageBackground.copy(alpha = 0f),
-                                    0.35f to colors.pageBackground.copy(alpha = 0.28f),
-                                    0.68f to colors.pageBackground.copy(alpha = 0.68f),
-                                    1f to colors.pageBackground,
-                                ),
-                            ),
-                        ),
-                )
-            }
-
+            // 实色底跟着整个输入区（含工作区标签、附件和 IME）一起量、一起画。
+            // 过去渐变钉在屏幕最底部，键盘一抬起，旧文字和图标会从输入区空隙透出来。
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    // 先量高度再让位：消息列表的底部留白要跟它一致
                     .onSizeChanged { inputAreaHeight = it.height }
+                    .drawBehind {
+                        val feather = 12.dp.toPx()
+                        drawRect(colors.pageBackground)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(colors.pageBackground.copy(alpha = 0f), colors.pageBackground),
+                                startY = -feather,
+                                endY = 0f,
+                            ),
+                            topLeft = Offset(0f, -feather),
+                            size = Size(size.width, feather),
+                        )
+                    }
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
@@ -1743,14 +1730,32 @@ fun ChatScreen(
                 }
 
                 // 待发送附件排在输入栏**上面**：先看到"我挂了什么"，再看到输入框
+                val composerReady = composerOwner == composerKey
                 PendingAttachmentsRow(
-                    attachments = pending,
+                    attachments = if (composerReady) pending else emptyList(),
                     onRemove = { spec -> pending = pending - spec },
                     onOpen = { spec -> viewingImage = pending.filter { it.isImage } to spec },
                 )
 
+                key(composerKey) {
                 InputBar(
-                    text = input,
+                    text = if (composerReady) input else "",
+                    ready = composerReady,
+                    voiceOwner = editingMessage?.id,
+                    voiceEnabled = !drawerVisible && !presetsOpen && !vm.switching,
+                    onVoiceStart = {
+                        speaker.stop()
+                        speechError = null
+                    },
+                    onVoiceError = { speechError = it },
+                    showApproval = vm.agentMode,
+                    approvalLabel = stringResource(
+                        when (vm.approvalMode) {
+                            ApprovalMode.NORMAL -> R.string.approval_mode_normal
+                            ApprovalMode.ELEVATED -> R.string.approval_mode_elevated
+                            ApprovalMode.YOLO -> R.string.approval_mode_yolo
+                        },
+                    ),
                     onTextChange = { next ->
                         /*
                          * 超长输入自动转 TXT。
@@ -1772,7 +1777,7 @@ fun ChatScreen(
                         }
                         if (panel != InputPanelState.NONE) panel = InputPanelState.NONE
                     },
-                    editingLabel = if (editingMessage != null) stringResource(R.string.msg_edit_input) else null,
+                    editingLabel = if (composerReady && editingMessage != null) stringResource(R.string.msg_edit_input) else null,
                     onCancelEdit = { cancelEdit() },
                     // 面板展开时输入栏投影淡出，两块合看成一体
                     panelExpanded = panel != InputPanelState.NONE,
@@ -1797,6 +1802,9 @@ fun ChatScreen(
                             settings = vm.settings,
                             onSettingsChange = { vm.updateSettings(it) },
                             models = vm.pickableModels,
+                            // 只有 Chat Completions 及工作模式下的同协议请求发送 fast。
+                            showFastMode = vm.apiStyle == ApiStyle.OPENAI ||
+                                (vm.agentMode && vm.apiStyle == ApiStyle.ANTHROPIC),
                             onRefreshModels = { vm.refreshModels() },
                             refreshing = vm.refreshingModels,
                             hint = vm.modelHint,
@@ -1814,15 +1822,6 @@ fun ChatScreen(
                             modelsOfProfile = { vm.modelsOf(it) },
                         )
                     },
-                    reasoningLevel = vm.settings.reasoningLevel,
-                    reasoningPanel = {
-                        ReasoningCard(
-                            level = vm.settings.reasoningLevel,
-                            onLevelChange = { picked ->
-                                vm.updateSettings(vm.settings.copy(reasoningLevel = picked))
-                            },
-                        )
-                    },
                     streaming = vm.isStreaming,
                     /*
                      * 审批胶囊的浮层内容。
@@ -1831,7 +1830,7 @@ fun ChatScreen(
                      * 是一个**高度为零的菜单** —— 看起来就是"点了没反应"。
                      * 内容、当前档位与高亮都要从 ViewModel 来，缺一不可。
                      */
-                    approvalAlert = vm.approvalMode == ApprovalMode.YOLO,
+                    approvalAlert = vm.approvalMode != ApprovalMode.NORMAL,
                     approvalPanel = { dismiss ->
                         ApprovalMiniPanel(
                             current = vm.approvalMode,
@@ -1841,7 +1840,8 @@ fun ChatScreen(
                             },
                         )
                     },
-                    onSend = {
+                    onSend = send@{
+                        if (!composerReady || vm.switching) return@send
                         val target = editingMessage
                         val attached = pending
 
@@ -1856,15 +1856,15 @@ fun ChatScreen(
                         detached = false
                         if (target != null) {
                             // 输入栏的发送键就是「保存并发送」，不再让用户做二次选择
-                            editingMessage = null
                             requestResend(target, input, attached)
+                            cancelEdit() // 编辑完成也要还原原有草稿及附件。
                         } else {
-                            vm.send(input, attached)
+                            if (!vm.send(input, attached)) return@send
+                            input = ""
+                            pending = emptyList()
+                            // 在启动协程前固定所属会话，不能清掉随后切入的另一份草稿。
+                            draftScope.launch { vm.clearDraft(composerKey) }
                         }
-                        input = ""
-                        pending = emptyList()
-                        // 发出去的就不再是草稿 —— 立刻删行，不等防抖
-                        draftScope.launch { composerOwner?.let { vm.clearDraft(it) } }
                         // 发完就收键盘：接下来是看回复，不是继续打字。
                         // 键盘占着屏幕会把刚发出的那条和开头几行回复一起顶掉。
                         dismissInput()
@@ -1873,10 +1873,10 @@ fun ChatScreen(
                     canAttach = true,
                     onAttachClick = { openPanel(InputPanelState.ATTACH) },
                     attachPanelOpen = panel == InputPanelState.ATTACH,
-                    pendingCount = pending.size,
-                    mentionItems = mentionItems,
+                    pendingCount = if (composerReady) pending.size else 0,
+                    mentionItems = if (vm.agentMode) mentionItems else emptyList(),
                     // 没绑工作区也要显示 chip：否则用户找不到"从哪儿开一个工作区"
-                    workspaceLabel = cloudLabel
+                    workspaceLabel = if (!vm.agentMode) null else cloudLabel
                         ?: workspaceInfo.label.takeIf { it.isNotBlank() }
                         ?: Res.get(R.string.workspace_title),
                     cloudBound = cloudLabel != null,
@@ -1935,6 +1935,7 @@ fun ChatScreen(
                     },
                     onTextFieldFocused = { panel = InputPanelState.NONE },
                 )
+                }
 
                 if (showModelPicker) {
                     /*
