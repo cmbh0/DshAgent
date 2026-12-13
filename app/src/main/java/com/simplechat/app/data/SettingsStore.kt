@@ -74,6 +74,7 @@ data class ModelProfile(
      * 有了它，加密失败可以原样保留上一次的密文。
      */
     val keyCipher: String = "",
+    val headers: ProfileHeaders = ProfileHeaders.Empty,
 ) {
     companion object {
         /**
@@ -109,15 +110,18 @@ internal object ProfileList {
                     put("provider", JsonPrimitive(profile.providerId))
                     put("baseUrl", JsonPrimitive(profile.baseUrl))
                     /*
-                     * 空 Key 就写空（用户主动清掉的情况）；有 Key 但加密失败时
-                     * 退回上一份密文 —— 宁可密文旧一点，也不能把它抹成空。
+                     * 解密失败与主动清空不能混为一谈：后者由 setApiKey 同时清掉旧密文。
+                     * 临时无法读写 Keystore 时，编辑请求头也不应丢失任何配置的 Key。
                      */
                     val cipher = if (profile.apiKey.isBlank()) {
-                        ""
+                        profile.keyCipher
                     } else {
                         SecretBox.encrypt(profile.apiKey) ?: profile.keyCipher
                     }
                     put("key", JsonPrimitive(cipher))
+                    if (profile.headers.cipher.isNotEmpty()) {
+                        put("headersEnc", JsonPrimitive(profile.headers.cipher))
+                    }
                     put("model", JsonPrimitive(profile.modelId))
                     put("models", JsonPrimitive(ModelIdList.encode(profile.modelIds)))
                 },
@@ -140,6 +144,7 @@ internal object ProfileList {
                     baseUrl = obj.str("baseUrl"),
                     apiKey = SecretBox.decrypt(obj.str("key")).orEmpty(),
                     keyCipher = obj.str("key"),
+                    headers = ProfileHeaders.restore(obj.str("headersEnc")),
                     modelIds = ModelIdList.decode(obj.str("models")),
                     modelId = obj.str("model"),
                 )
@@ -525,6 +530,13 @@ data class StoredSettings(
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
 
     val hasKey: Boolean get() = apiKey.isNotBlank()
+    val extraHeaders: Map<String, String> get() = activeProfile?.headers?.values.orEmpty()
+
+    /** 在途的 /models 请求返回时，配置可能已经切换，或同一配置的 Key、请求头被改过。 */
+    internal fun sameEndpoint(other: StoredSettings): Boolean =
+        activeProfileId == other.activeProfileId && providerId == other.providerId &&
+            baseUrl == other.baseUrl && apiKey == other.apiKey && extraHeaders == other.extraHeaders &&
+            resolvedApiStyle == other.resolvedApiStyle
 
     /** 绘图是否已配置：端点与模型都在才算。 */
     val hasImageApi: Boolean get() = imageApiUrl.isNotBlank() && imageApiModel.isNotBlank()
@@ -739,7 +751,8 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.BASE_URL] = profile.baseUrl
         prefs[Keys.MODEL] = profile.modelId
         if (profile.apiKey.isBlank()) {
-            prefs.remove(Keys.API_KEY_ENC)
+            if (profile.keyCipher.isEmpty()) prefs.remove(Keys.API_KEY_ENC)
+            else prefs[Keys.API_KEY_ENC] = profile.keyCipher
         } else {
             /*
              * 加密失败时**什么都别做** —— 保留上一次的密文。
@@ -816,6 +829,12 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ACTIVE_PROFILE] = profileId
             writeProfile(prefs, list[index])
         }
+    }
+
+    /** 结果按发起请求那套配置的 id 写回，不依赖异步落库时哪一套处于选中态。 */
+    internal suspend fun saveProbedModels(probe: StoredSettings, ids: List<String>) {
+        val id = probe.activeProfile?.id
+        if (id == null) setModelIds(ids) else setProfileModels(id, ids)
     }
 
     /** 记下某套配置拉到的模型列表。 */
@@ -935,13 +954,42 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** 按打开编辑器时的配置保存；不改其它端点，也不把请求头投影到平铺的偏好项。 */
+    suspend fun setProfileHeaders(profileId: String?, values: Map<String, String>): Boolean {
+        val headers = ProfileHeaders.seal(values) ?: return false
+        var saved = false
+        context.settingsDataStore.edit { prefs ->
+            val list = readProfiles(prefs).toMutableList()
+            if (profileId == null && list.isEmpty()) {
+                if (values.isEmpty()) {
+                    saved = true
+                    return@edit
+                }
+                list += ProfileList.synthetic(
+                    ProviderKind.DEEPSEEK.name, ProviderKind.DEEPSEEK.defaultBaseUrl,
+                    readApiKey(prefs), "", emptyList(), prefs[Keys.API_KEY_ENC].orEmpty(),
+                )
+                prefs[Keys.ACTIVE_PROFILE] = ModelProfile.LEGACY_ID
+            } else if (profileId == null) return@edit
+            val index = list.indexOfFirst { it.id == (profileId ?: ModelProfile.LEGACY_ID) }
+            if (index < 0) return@edit
+            list[index] = list[index].copy(headers = headers)
+            prefs[Keys.PROFILES] = ProfileList.encode(list)
+            saved = true
+        }
+        return saved
+    }
+
     suspend fun setApiKey(apiKey: String) {
         val trimmed = apiKey.trim()
         context.settingsDataStore.edit { prefs ->
             val list = readProfiles(prefs).toMutableList()
             val index = list.indexOfFirst { it.id == (prefs[Keys.ACTIVE_PROFILE] ?: list.first().id) }
             if (index >= 0) {
-                list[index] = list[index].copy(apiKey = trimmed)
+                list[index] = list[index].copy(
+                    apiKey = trimmed,
+                    keyCipher = if (trimmed.isEmpty()) "" else list[index].keyCipher,
+                )
                 prefs[Keys.PROFILES] = ProfileList.encode(list)
                 writeProfile(prefs, list[index])
             } else {

@@ -11,10 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * OpenAI 兼容的 SSE 流式客户端。
@@ -48,34 +45,26 @@ class SseClient(
         request: ChatRequestDto,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Flow<StreamEvent> = flow {
-        val payload = json.encodeToString(ChatRequestDto.serializer(), request)
-        val body = payload.toRequestBody(JSON_MEDIA_TYPE)
-
-        val builder = Request.Builder()
-            .url(url)
-            .post(body)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-        if (apiKey.isNotBlank()) {
-            builder.header("Authorization", "Bearer $apiKey")
-        }
-        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
-        val httpRequest = builder.build()
+        val httpRequest = providerRequest(
+            url, apiKey, extraHeaders, ApiStyle.OPENAI,
+            payload = json.encodeToString(ChatRequestDto.serializer(), request),
+        )
 
         var attempt = 0
         var emittedAny = false
         while (true) {
             attempt++
-            val call = client.newCall(httpRequest)
+            val call = client.providerCall(httpRequest, extraHeaders)
             val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
             try {
                 call.execute().use { response ->
                     val source = response.body?.source()
                     if (!response.isSuccessful || source == null) {
                         val raw = runCatching { response.body?.string() }.getOrNull()
+                            ?.hideProviderSecrets(apiKey, extraHeaders)
                         // 已知状态码 → 一句人话；否则用服务端自己给的文案；再否则带状态码兜底
                         val serverMessage = parser.parseErrorMessage(raw)
-                        android.util.Log.w(ChatStreamLogTag, "HTTP ${response.code}: $raw")
+                        android.util.Log.w(ChatStreamLogTag, "HTTP ${response.code}")
                         emit(
                             StreamEvent.Error(
                                 message = httpErrorText(response.code, serverMessage),
@@ -129,12 +118,9 @@ class SseClient(
         }
     }.flowOn(Dispatchers.IO)
 
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-    }
 }
 
-/** 流式客户端的日志 tag：原始异常与服务端报文都记在这里，界面上只给人话。 */
+/** 流式客户端的日志 tag：只记状态码与连接异常，不记录可能回显敏感请求头的响应体，界面上只给人话。 */
 internal const val ChatStreamLogTag = "SimpleChat/Stream"
 
 /** 断流重试次数上限（含首次请求）。 */

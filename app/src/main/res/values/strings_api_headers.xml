@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="api_headers">自定义请求头</string>
+    <string name="api_headers_count">%1$d 项</string>
+    <string name="api_headers_hint">只用于这套配置的对话和模型列表，在本机加密保存。可自定义 User-Agent。删除所有行并保存即可清空。</string>
+    <string name="api_headers_locked">暂时无法解密，未载入原请求头。保存会替换原数据。</string>
+    <string name="api_headers_failed">无法安全保存，原配置未更改。请稍后重试。</string>
+    <string name="api_header_name">名称，如 X-Title</string>
+    <string name="api_header_value">请求头的值</string>
+    <string name="api_header_invalid_name">请填写有效的 HTTP 头名称，不能有空格或冒号，最多 128 个字符。</string>
+    <string name="api_header_reserved">鉴权、协议与传输头由应用管理，不能覆盖。</string>
+    <string name="api_header_duplicate">名称重复，大小写不区分。</string>
+    <string name="api_header_invalid_value">值不能为空，仅限可打印的 ASCII 字符，最多 4096 个字符。</string>
+    <string name="api_headers_too_large">最多 32 项，名称和值合计不能超过 16 KB。</string>
+    <string name="api_preview">预览完整请求</string>
+    <string name="api_preview_sample">你好</string>
+    <string name="api_preview_hint">这是当前协议的单条对话示例，不会发送。密钥和非公开请求头的值已隐藏，不含真实对话、预设或工具。</string>
+    <string name="api_preview_unavailable">请先检查 Base URL，并选择模型。</string>
+</resources>

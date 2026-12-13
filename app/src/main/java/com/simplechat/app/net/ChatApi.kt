@@ -26,7 +26,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /**
  * 对话接口门面。
@@ -111,26 +110,11 @@ class ChatApi(
         /** 快速模式：原样透传给支持它的端点（GPT 系）。关闭时该字段不出现。 */
         fast: Boolean = false,
     ): Flow<StreamEvent> {
-        val acceptsThinkingField = provider.supportsThinkingField
-        val thinkingActive = thinkingEnabled
-
-        val request = ChatRequestDto(
-            model = model.id,
-            messages = messages,
-            stream = true,
-            thinking = when {
-                !acceptsThinkingField -> null
-                thinkingEnabled -> ThinkingDto.Enabled
-                else -> ThinkingDto.Disabled
-            },
-            reasoningEffort = if (thinkingActive) reasoningEffort else null,
-            maxTokens = maxTokens,
-            temperature = if (thinkingActive) null else temperature,
-            topP = if (thinkingActive) topP else null,
-            tools = tools?.takeIf { it.isNotEmpty() },
-            // 有工具时用 auto：强制 required 会让模型在纯聊天时也硬塞一个调用
-            toolChoice = if (tools.isNullOrEmpty()) null else "auto",
-            fast = if (fast) true else null,
+        val request = chatPayload(
+            model = model.id, messages = messages, provider = provider,
+            thinkingEnabled = thinkingEnabled, reasoningEffort = reasoningEffort,
+            maxTokens = maxTokens, temperature = temperature, topP = topP,
+            fast = fast, tools = tools,
         )
 
         val url = chatCompletionsUrl(baseUrl)
@@ -241,6 +225,8 @@ class ChatApi(
     suspend fun fetchModels(
         baseUrl: String,
         apiKey: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        style: ApiStyle = ApiStyle.OPENAI,
     ): Result<List<String>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -248,14 +234,8 @@ class ChatApi(
                 // 报错会变成一句看不懂的 "Expected URL scheme"
                 if (baseUrl.isBlank()) error(Res.get(R.string.error_base_url_required))
                 val url = modelsUrl(baseUrl)
-                val builder = Request.Builder()
-                    .url(url)
-                    .get()
-                    .header("Accept", "application/json")
-                if (apiKey.isNotBlank()) {
-                    builder.header("Authorization", "Bearer $apiKey")
-                }
-                probeClient.newCall(builder.build()).execute().use { response ->
+                val request = providerRequest(url, apiKey, extraHeaders, style)
+                probeClient.providerCall(request, extraHeaders).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         // 把服务端原话带出来：中转站的报错通常是"无可用渠道"这类，
@@ -264,7 +244,8 @@ class ChatApi(
                             val element = json.parseToJsonElement(text)
                             element.jsonObject["error"]?.jsonObject?.get("message")
                                 ?.jsonPrimitive?.contentOrNull
-                        }.getOrNull() ?: text.take(160)
+                        }.getOrNull()?.hideProviderSecrets(apiKey, extraHeaders)
+                            ?: text.hideProviderSecrets(apiKey, extraHeaders).take(160)
                         error("HTTP ${response.code}${if (detail.isBlank()) "" else " · $detail"}")
                     }
                     val ids = parseModelIds(text)

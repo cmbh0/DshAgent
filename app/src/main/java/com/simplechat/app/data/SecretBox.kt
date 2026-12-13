@@ -10,7 +10,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 小段敏感数据的加密盒（当前只服务 API Key）。
+ * 小段敏感数据的加密盒（API Key、配置请求头等）。
  *
  * **为什么自己写而不用 `androidx.security:security-crypto`**：
  * 那个库（`EncryptedSharedPreferences`）已经停止维护，且它是"把整份
@@ -45,11 +45,9 @@ internal object SecretBox {
      * `SettingsStore.flow` 每次配置变化都会重读一遍，而 Keystore 调用要过 Binder，
      * 比纯内存读贵几个数量级。密文没变就没必要再解一次。
      */
+    // 密文与明文必须原子替换，避免多个配置并发读取时把 A 的值返回给 B。
     @Volatile
-    private var cachedCipherText: String? = null
-
-    @Volatile
-    private var cachedPlainText: String = ""
+    private var cached: Pair<String, String>? = null
 
     /** 加密。失败返回 null（此时调用方**不应**回落成明文存储）。 */
     fun encrypt(plainText: String): String? = runCatching {
@@ -62,7 +60,8 @@ internal object SecretBox {
 
     /** 解密。解不开（密钥失效 / 数据损坏）返回空串，绝不抛。 */
     fun decrypt(cipherText: String): String {
-        if (cipherText == cachedCipherText) return cachedPlainText
+        if (cipherText.isBlank()) return ""
+        cached?.let { if (it.first == cipherText) return it.second }
 
         val plain = runCatching {
             val raw = Base64.decode(cipherText, Base64.NO_WRAP)
@@ -77,8 +76,7 @@ internal object SecretBox {
             String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
         }.getOrDefault("")
 
-        cachedCipherText = cipherText
-        cachedPlainText = plain
+        if (plain.isNotEmpty()) cached = cipherText to plain
         return plain
     }
 

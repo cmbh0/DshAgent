@@ -1,5 +1,9 @@
 package com.simplechat.app.net.anthropic
 
+import com.simplechat.app.net.ApiStyle
+import com.simplechat.app.net.hideProviderSecrets
+import com.simplechat.app.net.providerCall
+import com.simplechat.app.net.providerRequest
 import com.simplechat.app.net.ChatStreamLogTag
 import com.simplechat.app.net.StreamEvent
 import com.simplechat.app.net.StreamMaxAttempts
@@ -17,10 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Anthropic 兼容通道的流式客户端（`POST /anthropic/v1/messages`）。
@@ -47,18 +48,16 @@ class AnthropicApi(
         request: AnthropicRequest,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Flow<StreamEvent> = flow {
-        val payload = json.encodeToString(AnthropicRequest.serializer(), request)
-        val body = payload.toRequestBody(JSON_MEDIA_TYPE)
-
-        val builder = Request.Builder().url(url).post(body)
-        anthropicHeaders(apiKey, extraHeaders).forEach { (name, value) -> builder.header(name, value) }
-        val httpRequest = builder.build()
+        val httpRequest = providerRequest(
+            url, apiKey, extraHeaders, ApiStyle.ANTHROPIC,
+            payload = json.encodeToString(AnthropicRequest.serializer(), request),
+        )
 
         var attempt = 0
         var emittedAny = false
         while (true) {
             attempt++
-            val call = client.newCall(httpRequest)
+            val call = client.providerCall(httpRequest, extraHeaders)
             val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
             var retryHttp = false
             try {
@@ -66,8 +65,9 @@ class AnthropicApi(
                     val source = response.body?.source()
                     if (!response.isSuccessful || source == null) {
                         val raw = runCatching { response.body?.string() }.getOrNull()
+                            ?.hideProviderSecrets(apiKey, extraHeaders)
                         val serverMessage = parser.parseErrorMessage(raw)
-                        android.util.Log.w(ChatStreamLogTag, "HTTP ${response.code}: $raw")
+                        android.util.Log.w(ChatStreamLogTag, "HTTP ${response.code}")
                         /*
                          * 429 / 5xx 且**一个字都还没发出去** → 重发一次。
                          * 与 OpenAI 通道同一条规则：已经收到内容再重发会出现两份回答。
@@ -134,9 +134,6 @@ class AnthropicApi(
         }
     }.flowOn(Dispatchers.IO)
 
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-    }
 }
 
 /** Anthropic 协议版本。原版会校验这个头；DeepSeek 的兼容端点也收。 */

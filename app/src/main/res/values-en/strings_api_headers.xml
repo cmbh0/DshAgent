@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="api_headers">Custom headers</string>
+    <string name="api_headers_count">%1$d configured</string>
+    <string name="api_headers_hint">Encrypted on this device. Used only for chat and model requests on this profile. You can override User-Agent. Remove all rows and save to clear.</string>
+    <string name="api_headers_locked">Could not decrypt the stored headers. Saving will replace them.</string>
+    <string name="api_headers_failed">Could not save securely. Your original settings are unchanged. Try again later.</string>
+    <string name="api_header_name">Header name, e.g. X-Title</string>
+    <string name="api_header_value">Header value</string>
+    <string name="api_header_invalid_name">Use a valid HTTP header name without spaces or colons, up to 128 characters.</string>
+    <string name="api_header_reserved">The app manages authentication, protocol and transport headers.</string>
+    <string name="api_header_duplicate">Duplicate header. Names are case-insensitive.</string>
+    <string name="api_header_invalid_value">Enter up to 4096 printable ASCII characters. Values cannot be blank.</string>
+    <string name="api_headers_too_large">Use up to 32 headers and 16 KB of names and values in total.</string>
+    <string name="api_preview">Preview full request</string>
+    <string name="api_preview_sample">Hello</string>
+    <string name="api_preview_hint">Local example for the current protocol. Nothing is sent. Keys and private header values are masked. No real chat history, presets or tools are included.</string>
+    <string name="api_preview_unavailable">Check the Base URL and choose a model first.</string>
+</resources>

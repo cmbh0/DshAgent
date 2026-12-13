@@ -1,5 +1,9 @@
 package com.simplechat.app.net.responses
 
+import com.simplechat.app.net.ApiStyle
+import com.simplechat.app.net.hideProviderSecrets
+import com.simplechat.app.net.providerCall
+import com.simplechat.app.net.providerRequest
 import com.simplechat.app.net.ChatStreamLogTag
 import com.simplechat.app.net.StreamEvent
 import com.simplechat.app.net.StreamMaxAttempts
@@ -22,10 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * OpenAI Responses API 的流式客户端（`POST /v1/responses`）。
@@ -51,23 +52,16 @@ class ResponsesApi(
         extraHeaders: Map<String, String> = emptyMap(),
     ): Flow<StreamEvent> = flow {
         val collector = this
-        val body = json.encodeToString(JsonObject.serializer(), payload)
-            .toRequestBody(JSON_MEDIA_TYPE)
-
-        val builder = Request.Builder()
-            .url(url)
-            .post(body)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
-        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
-        val httpRequest = builder.build()
+        val httpRequest = providerRequest(
+            url, apiKey, extraHeaders, ApiStyle.RESPONSES,
+            payload = json.encodeToString(JsonObject.serializer(), payload),
+        )
 
         var attempt = 0
         var emittedAny = false
         while (true) {
             attempt++
-            val call = client.newCall(httpRequest)
+            val call = client.providerCall(httpRequest, extraHeaders)
             val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
             var retryHttp = false
             try {
@@ -75,8 +69,9 @@ class ResponsesApi(
                     val source = response.body?.source()
                     if (!response.isSuccessful || source == null) {
                         val raw = runCatching { response.body?.string() }.getOrNull()
+                            ?.hideProviderSecrets(apiKey, extraHeaders)
                         val detail = errorMessage(raw)
-                        android.util.Log.w(ChatStreamLogTag, "Responses HTTP ${response.code}: $raw")
+                        android.util.Log.w(ChatStreamLogTag, "Responses HTTP ${response.code}")
                         if (!emittedAny && attempt < StreamMaxAttempts &&
                             isRetryableStatus(response.code)
                         ) {
@@ -171,7 +166,4 @@ class ResponsesApi(
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: raw.take(200)
     }
 
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-    }
 }

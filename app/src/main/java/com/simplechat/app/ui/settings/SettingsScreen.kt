@@ -183,6 +183,8 @@ private sealed interface SettingsDialog {
     /** 删除**指定的**那套配置。 */
     data class ProfileDelete(val profileId: String) : SettingsDialog
     data object ApiKey : SettingsDialog
+    data object ApiHeaders : SettingsDialog
+    data object ApiPreview : SettingsDialog
     data object DeleteAll : SettingsDialog
     data object ImportMode : SettingsDialog
     /** 协议通道（自动 / OpenAI 兼容 / Anthropic 兼容）。 */
@@ -395,8 +397,12 @@ fun SettingsScreen(
      * 换了配置 / 服务商 / 地址 / Key，上一次「测试连接」的结论就不再成立。
      * 不清掉的话，一句「连接成功」会一直挂在一个根本没测过的端点下面。
      */
-    LaunchedEffect(stored.activeProfileId, stored.providerId, stored.baseUrl, stored.apiKey) {
+    LaunchedEffect(
+        stored.activeProfileId, stored.providerId, stored.baseUrl, stored.apiKey,
+        stored.extraHeaders, stored.resolvedApiStyle,
+    ) {
         testResult = null
+        modelHint = null
     }
     LaunchedEffect(Unit) { repository.observePresets().collect { presets = it } }
 
@@ -627,9 +633,7 @@ fun SettingsScreen(
                                 testing = true
                                 testResult = null
                                 // 记下测的是哪一套：请求在路上时，用户可能已经切到别的配置了
-                                val probedProfile = stored.activeProfileId
-                                val probedUrl = stored.baseUrl.ifBlank { provider.defaultBaseUrl }
-                                val probedKey = stored.apiKey
+                                val probe = stored
                                 scope.launch {
                                     /*
                                      * 两道超时：OkHttp 的 25 秒在 [chatApi.probeClient] 里，
@@ -641,8 +645,10 @@ fun SettingsScreen(
                                      */
                                     val result = withTimeoutOrNull(30_000L) {
                                         container.chatApi.fetchModels(
-                                            baseUrl = probedUrl,
-                                            apiKey = probedKey,
+                                            baseUrl = probe.baseUrl.ifBlank { provider.defaultBaseUrl },
+                                            apiKey = probe.apiKey,
+                                            extraHeaders = probe.extraHeaders,
+                                            style = probe.resolvedApiStyle,
                                         )
                                     }
                                     testing = false
@@ -650,7 +656,7 @@ fun SettingsScreen(
                                      * 结果回来时已经不是那套配置了：既不落库（会把 A 的模型列表
                                      * 写进 B），也不显示（「连接成功」会挂在一个没测过的端点下面）。
                                      */
-                                    if (stored.activeProfileId != probedProfile) return@launch
+                                    if (!stored.sameEndpoint(probe)) return@launch
                                     if (result == null) {
                                         testResult = StatusMessage(
                                             Res.get(R.string.api_test_timeout),
@@ -661,7 +667,7 @@ fun SettingsScreen(
                                     // 拉到的列表**必须落库**：它就是「模型」选择器的数据源，
                                     // 早先只报了个条数、列表丢掉，于是自定义端点明明"连接成功"，
                                     // 点开「模型」却是一个只有标题的白框。
-                                    result.onSuccess { ids -> store.setModelIds(ids) }
+                                    result.onSuccess { ids -> store.saveProbedModels(probe, ids) }
                                     testResult = result.fold(
                                         onSuccess = {
                                             StatusMessage(
@@ -971,12 +977,19 @@ fun SettingsScreen(
                             if (!modelFetching) {
                                 modelFetching = true
                                 modelHint = null
+                                val probe = stored
                                 scope.launch {
                                     val result = container.chatApi.fetchModels(
-                                        baseUrl = stored.baseUrl.ifBlank { provider.defaultBaseUrl },
-                                        apiKey = stored.apiKey,
+                                        baseUrl = probe.baseUrl.ifBlank { provider.defaultBaseUrl },
+                                        apiKey = probe.apiKey,
+                                        extraHeaders = probe.extraHeaders,
+                                        style = probe.resolvedApiStyle,
                                     )
-                                    result.onSuccess { store.setModelIds(it) }
+                                    if (!stored.sameEndpoint(probe)) {
+                                        modelFetching = false
+                                        return@launch
+                                    }
+                                    result.onSuccess { store.saveProbedModels(probe, it) }
                                     modelHint = result.fold(
                                         onSuccess = {
                                             StatusMessage(
@@ -1044,6 +1057,14 @@ fun SettingsScreen(
                 scope.launch { store.setApiKey(value.trim()) }
             },
         )
+
+        SettingsDialog.ApiHeaders -> ApiHeadersDialog(
+            stored = stored,
+            onDismiss = { dialog = null },
+            onSave = store::setProfileHeaders,
+        )
+
+        SettingsDialog.ApiPreview -> ApiPreviewDialog(stored, onDismiss = { dialog = null })
 
         SettingsDialog.ApiStyle -> ChoiceDialog(
             title = stringResource(R.string.settings_api_style),
@@ -2371,6 +2392,15 @@ private fun ApiPage(
             chevron = true,
             onClick = { onPick(SettingsDialog.ApiKey) },
         )
+        SettingsRow(
+            title = stringResource(R.string.api_headers),
+            icon = AppIcons.Sliders,
+            value = if (stored.activeProfile?.headers?.unreadable == true) {
+                stringResource(R.string.api_key_unset)
+            } else stringResource(R.string.api_headers_count, stored.extraHeaders.size),
+            chevron = true,
+            onClick = { onPick(SettingsDialog.ApiHeaders) },
+        )
         /*
          * 「测试连接」是一颗真正的按钮，不再是一行字。
          *
@@ -2513,6 +2543,13 @@ private fun ApiPage(
             value = stringResource(ApiStylePreference.fromId(stored.apiStyleId).labelRes),
             chevron = true,
             onClick = { onPick(SettingsDialog.ApiStyle) },
+        )
+        SettingsRow(
+            title = stringResource(R.string.api_preview),
+            icon = AppIcons.Eye,
+            value = stringResource(ApiStylePreference.fromId(stored.resolvedApiStyle.name).labelRes),
+            chevron = true,
+            onClick = { onPick(SettingsDialog.ApiPreview) },
         )
         SettingsRow(
             title = stringResource(R.string.settings_location),

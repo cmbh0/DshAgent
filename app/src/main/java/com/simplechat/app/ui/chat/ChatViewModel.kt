@@ -1123,10 +1123,17 @@ class ChatViewModel(
         refreshingModels = true
         modelHint = null
         viewModelScope.launch {
+            val probe = stored
             val result = chatApi.fetchModels(
-                baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
-                apiKey = stored.apiKey,
+                baseUrl = probe.baseUrl.ifBlank { providerKind.defaultBaseUrl },
+                apiKey = probe.apiKey,
+                extraHeaders = probe.extraHeaders,
+                style = probe.resolvedApiStyle,
             )
+            if (!stored.sameEndpoint(probe)) {
+                refreshingModels = false
+                return@launch
+            }
             result.onSuccess { ids ->
                 models = ModelCatalog.pickerModels(providerKind, ids)
                 modelHint = Res.get(R.string.models_fetched, ids.size)
@@ -1140,7 +1147,7 @@ class ChatViewModel(
                     }
             }
             // 落库：设置页的「模型」选择器读的是这份，重启后也还在
-            result.getOrNull()?.let { settingsStore.setModelIds(it) }
+            result.getOrNull()?.let { settingsStore.saveProbedModels(probe, it) }
             refreshingModels = false
         }
     }
@@ -1680,6 +1687,7 @@ class ChatViewModel(
             chatApi.streamChat(
                 baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                 apiKey = stored.apiKey,
+                extraHeaders = stored.extraHeaders,
                 model = settings.model,
                 messages = request,
                 // 总结不需要思考，也不需要保留已存在的摘要上下文
@@ -2330,6 +2338,7 @@ class ChatViewModel(
                     chatApi.streamMessage(
                         baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                         apiKey = stored.apiKey,
+                        extraHeaders = stored.extraHeaders,
                         request = buildAnthropicRequestNow(prefix),
                     ).collect { event ->
                         when (event) {
@@ -2389,6 +2398,7 @@ class ChatViewModel(
                         chatApi.streamResponses(
                             baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                             apiKey = stored.apiKey,
+                            extraHeaders = stored.extraHeaders,
                             model = settings.model,
                             messages = history,
                             thinkingEnabled = settings.reasoningLevel.enabled,
@@ -2401,6 +2411,7 @@ class ChatViewModel(
                         chatApi.streamChat(
                             baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                             apiKey = stored.apiKey,
+                            extraHeaders = stored.extraHeaders,
                             model = settings.model,
                             messages = history,
                             thinkingEnabled = settings.reasoningLevel.enabled,
@@ -2845,6 +2856,7 @@ class ChatViewModel(
                 chatApi.streamChat(
                     baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                     apiKey = stored.apiKey,
+                    extraHeaders = stored.extraHeaders,
                     model = model,
                     messages = listOf(
                         OutMessageDto(role = "system", content = MessageContent.text(titleSystemPrompt())),
@@ -3385,6 +3397,7 @@ class ChatViewModel(
                 runner.run(
                     baseUrl = stored.baseUrl.ifBlank { providerKind.defaultBaseUrl },
                     apiKey = stored.apiKey,
+                    extraHeaders = stored.extraHeaders,
                     model = settings.model,
                     provider = providerKind,
                     history = history,
