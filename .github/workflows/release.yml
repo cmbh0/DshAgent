@@ -95,6 +95,7 @@ jobs:
             echo "::error::标签版本 $version 与 APK 版本 $actual 不符"
             exit 1
           fi
+          (cd app/src/main/jniLibs && sha256sum -c ../../../../tools/musl/SHA256SUMS)
           ./gradlew :app:testDebugUnitTest :app:assembleRelease
 
       - name: 校验签名并重命名
