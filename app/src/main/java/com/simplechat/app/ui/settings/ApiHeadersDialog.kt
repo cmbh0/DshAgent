@@ -49,13 +49,14 @@ private class HeaderDraft(name: String = "", value: String = "") {
 internal fun ApiHeadersDialog(
     stored: StoredSettings,
     onDismiss: () -> Unit,
-    onSave: suspend (String?, Map<String, String>) -> Boolean,
+    onSave: suspend (StoredSettings, Map<String, String>) -> Boolean,
 ) {
-    val profile = stored.activeProfile
+    val snapshot = remember { stored }
+    val profile = snapshot.activeProfile
     // 不用 rememberSaveable：系统保存的 Activity 状态不能包含请求头明文。
     val rows = remember(profile?.id) {
         mutableStateListOf<HeaderDraft>().apply {
-            stored.extraHeaders.forEach { (name, value) -> add(HeaderDraft(name, value)) }
+            profile?.headers?.values.orEmpty().forEach { (name, value) -> add(HeaderDraft(name, value)) }
             if (isEmpty()) add(HeaderDraft())
         }
     }
@@ -73,6 +74,14 @@ internal fun ApiHeadersDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsHint(stringResource(R.string.api_headers_hint))
+            if (snapshot.headerOrigin == null) {
+                SettingsHint(stringResource(R.string.api_headers_need_url), tone = SettingsTone.Warning)
+            } else if (snapshot.headersPaused) {
+                SettingsHint(
+                    stringResource(R.string.api_headers_new_origin, snapshot.headerOrigin.orEmpty()),
+                    tone = SettingsTone.Warning,
+                )
+            }
             if (profile?.headers?.unreadable == true) {
                 SettingsHint(stringResource(R.string.api_headers_locked), tone = SettingsTone.Warning)
             }
@@ -130,12 +139,12 @@ internal fun ApiHeadersDialog(
             SettingsTextAction(stringResource(R.string.action_cancel), onDismiss, enabled = !saving)
             SettingsTextAction(
                 text = stringResource(R.string.action_save), primary = true,
-                enabled = !saving && invalid == null,
+                enabled = !saving && invalid == null && (snapshot.headerOrigin != null || entries.isEmpty()),
                 onClick = {
                     saving = true
                     scope.launch {
                         val saved = try {
-                            withContext(Dispatchers.IO) { onSave(profile?.id, entries.toMap()) }
+                            withContext(Dispatchers.IO) { onSave(snapshot, entries.toMap()) }
                         } catch (_: IOException) {
                             false
                         }

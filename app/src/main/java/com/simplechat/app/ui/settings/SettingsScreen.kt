@@ -2395,9 +2395,14 @@ private fun ApiPage(
         SettingsRow(
             title = stringResource(R.string.api_headers),
             icon = AppIcons.Sliders,
-            value = if (stored.activeProfile?.headers?.unreadable == true) {
-                stringResource(R.string.api_key_unset)
-            } else stringResource(R.string.api_headers_count, stored.extraHeaders.size),
+            value = when {
+                stored.activeProfile?.headers?.unreadable == true -> stringResource(R.string.api_headers_unreadable)
+                stored.headersPaused -> stringResource(R.string.api_headers_paused)
+                else -> stringResource(R.string.api_headers_count, stored.extraHeaders.size)
+            },
+            valueTone = if (stored.headersPaused || stored.activeProfile?.headers?.unreadable == true) {
+                SettingsTone.Warning
+            } else SettingsTone.Neutral,
             chevron = true,
             onClick = { onPick(SettingsDialog.ApiHeaders) },
         )

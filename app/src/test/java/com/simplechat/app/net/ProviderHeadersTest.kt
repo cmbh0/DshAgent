@@ -38,7 +38,7 @@ class ProviderHeadersTest {
     private val json = ChatApi.defaultJson()
 
     private fun settings(style: ApiStyle): StoredSettings {
-        val headers = requireNotNull(ProfileHeaders.seal(extra) { "fake-cipher" })
+        val headers = requireNotNull(ProfileHeaders.seal(extra, "https://relay.example/") { "fake-cipher" })
         val profile = ModelProfile("a", "A", "CUSTOM", base, key, headers = headers)
         return StoredSettings(
             providerId = profile.providerId, baseUrl = base, apiKey = key, modelId = model.id,

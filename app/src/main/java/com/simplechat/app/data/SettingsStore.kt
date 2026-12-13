@@ -530,7 +530,14 @@ data class StoredSettings(
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
 
     val hasKey: Boolean get() = apiKey.isNotBlank()
-    val extraHeaders: Map<String, String> get() = activeProfile?.headers?.values.orEmpty()
+
+    /** 改 Base URL 不能顺便把原网关的私有令牌发往新站点。路径变化不影响，跨源需重新保存。 */
+    internal val headerOrigin: String? by lazy { providerOrigin(providerId, baseUrl) }
+    internal val headersPaused: Boolean get() = activeProfile?.headers?.let {
+        it.values.isNotEmpty() && (it.origin == null || it.origin != headerOrigin)
+    } == true
+    val extraHeaders: Map<String, String>
+        get() = if (headersPaused) emptyMap() else activeProfile?.headers?.values.orEmpty()
 
     /** 在途的 /models 请求返回时，配置可能已经切换，或同一配置的 Key、请求头被改过。 */
     internal fun sameEndpoint(other: StoredSettings): Boolean =
@@ -955,8 +962,9 @@ class SettingsStore(private val context: Context) {
     }
 
     /** 按打开编辑器时的配置保存；不改其它端点，也不把请求头投影到平铺的偏好项。 */
-    suspend fun setProfileHeaders(profileId: String?, values: Map<String, String>): Boolean {
-        val headers = ProfileHeaders.seal(values) ?: return false
+    internal suspend fun setProfileHeaders(snapshot: StoredSettings, values: Map<String, String>): Boolean {
+        val profileId = snapshot.activeProfile?.id
+        val headers = ProfileHeaders.seal(values, snapshot.headerOrigin) ?: return false
         var saved = false
         context.settingsDataStore.edit { prefs ->
             val list = readProfiles(prefs).toMutableList()
@@ -973,6 +981,7 @@ class SettingsStore(private val context: Context) {
             } else if (profileId == null) return@edit
             val index = list.indexOfFirst { it.id == (profileId ?: ModelProfile.LEGACY_ID) }
             if (index < 0) return@edit
+            if (providerOrigin(list[index].providerId, list[index].baseUrl) != snapshot.headerOrigin) return@edit
             list[index] = list[index].copy(headers = headers)
             prefs[Keys.PROFILES] = ProfileList.encode(list)
             saved = true

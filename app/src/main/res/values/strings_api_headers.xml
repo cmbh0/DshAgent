@@ -16,4 +16,8 @@
     <string name="api_preview_sample">你好</string>
     <string name="api_preview_hint">这是当前协议的单条对话示例，不会发送。密钥和非公开请求头的值已隐藏，不含真实对话、预设或工具。</string>
     <string name="api_preview_unavailable">请先检查 Base URL，并选择模型。</string>
+    <string name="api_headers_unreadable">无法解密</string>
+    <string name="api_headers_paused">已暂停</string>
+    <string name="api_headers_new_origin">目标地址已变更，原请求头已暂停。确认要发往 %1$s 后，请重新保存。</string>
+    <string name="api_headers_need_url">请先设置有效的 Base URL。</string>
 </resources>

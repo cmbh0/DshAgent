@@ -29,7 +29,7 @@ private val visibleHeaders = setOf("user-agent", "x-title", "openai-beta", "anth
 internal fun apiRequestPreview(stored: StoredSettings, sample: String): String? = runCatching {
     val kind = runCatching { ProviderKind.valueOf(stored.providerId) }.getOrDefault(ProviderKind.DEEPSEEK)
     val baseUrl = stored.baseUrl.ifBlank { kind.defaultBaseUrl }
-    require(baseUrl.substringAfter("://").substringBefore('/').isNotBlank() && stored.modelId.isNotBlank())
+    require(stored.headerOrigin != null && stored.modelId.isNotBlank())
     val style = stored.resolvedApiStyle
     val level = runCatching { ReasoningLevel.valueOf(stored.reasoningLevelId) }.getOrDefault(ReasoningLevel.OFF)
     val maxTokens = (stored.maxOutputTokens.takeIf { it > 0 } ?: stored.maxTokens).takeIf { it > 0 }

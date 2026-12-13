@@ -16,4 +16,8 @@
     <string name="api_preview_sample">Hello</string>
     <string name="api_preview_hint">Local example for the current protocol. Nothing is sent. Keys and private header values are masked. No real chat history, presets or tools are included.</string>
     <string name="api_preview_unavailable">Check the Base URL and choose a model first.</string>
+    <string name="api_headers_unreadable">Unavailable</string>
+    <string name="api_headers_paused">Paused</string>
+    <string name="api_headers_new_origin">The destination changed. Headers are paused. Save again only if you want to send them to %1$s.</string>
+    <string name="api_headers_need_url">Set a valid Base URL first.</string>
 </resources>
