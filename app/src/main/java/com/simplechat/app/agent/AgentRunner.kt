@@ -126,7 +126,7 @@ class AgentRunner(
      * 云端路径不能走 [Workspace.resolve] —— 那是手机上的目录，和远端毫无关系。
      * 这里只做和 `CloudTools.clean` 一致的去前导斜杠，剩下的交给远端。
      */
-    private fun rewindTarget(name: String, args: JsonObject, cloud: Boolean): String? {
+    private fun rewindTarget(name: String, args: JsonObject, context: ToolContext): String? {
         if (name == "file_ops") {
             // 复制/建目录不改源文件，拍快照只会让回滚列表里多出一堆没变过的文件
             val op = args.str("op").orEmpty().trim().lowercase()
@@ -137,10 +137,10 @@ class AgentRunner(
         val raw = (args["path"] as? kotlinx.serialization.json.JsonPrimitive)
             ?.content?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        return if (cloud) {
+        return if (context.remote != null) {
             raw.removePrefix("file://").trimStart('/').ifEmpty { null }
         } else {
-            runCatching { Workspace.resolve(raw).absolutePath }.getOrNull()
+            runCatching { Workspace.resolve(raw, context.workspace).absolutePath }.getOrNull()
         }
     }
 
@@ -159,12 +159,14 @@ class AgentRunner(
         conversationId: String,
         /** 快速模式，原样透传给支持 `fast` 的端点。 */
         fast: Boolean = false,
+        /** 与提示、附件、工具清单共用同一个目标，不能在每轮工具执行时重新取目录。 */
+        selection: WorkspaceSelection = WorkspaceSelection.capture(conversationId),
         /** 这一轮 AI 回复的消息 id。文件快照按它归组（见 [Rewind]）。 */
         messageId: String = "",
         /** 非空 = 这一轮操作的是云端工作环境。 */
         remote: RemoteWorkspace? = null,
-        /** 快照作用域，`local` 或 `cloud:<envId>`。 */
-        scope: String = "local",
+        /** 与选定目录或云端环境配套的快照作用域。 */
+        scope: String = selection.scope,
         /**
          * 协议通道。Agent 走 Chat Completions 或 Responses；Anthropic 的块协议
          * 仍只用于普通对话，不在这条工具循环里混用。
@@ -190,6 +192,7 @@ class AgentRunner(
 
         try {
             for (round in 1..maxRounds) {
+                selection.checkCurrent()
                 trySend(AgentEvent.RoundStart(round))
                 val accumulator = ToolCallAccumulator()
                 val text = StringBuilder()
@@ -345,12 +348,15 @@ class AgentRunner(
                  * 这一轮根本没有文件工具（见 ChatViewModel.localTools），
                  * 这个值只是让 ToolContext 构造得出来。
                  */
+                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
                 val context = ToolContext(
-                    workspace = Workspace.rootOrNull() ?: java.io.File("/"),
+                    workspace = selection.local.path.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+                        ?: java.io.File("/"),
                     conversationId = conversationId,
                     messageId = messageId,
                     remote = remote,
                     scope = scope,
+                    isActive = { job?.isActive != false && selection.isCurrent() },
                 )
 
                 /*
@@ -361,6 +367,7 @@ class AgentRunner(
                  */
                 suspend fun invoke(call: AgentToolCall): Triple<ToolOutcome, Long, Long> {
                     val started = System.currentTimeMillis()
+                    if (!selection.isCurrent()) return Triple(ToolOutcome.fail(WorkspaceSelection.Changed), 0, started)
                     val tool = tools.firstOrNull { it.name == call.name }
                         ?: return Triple(ToolOutcome.fail("没有名为 ${call.name} 的工具"), 0, started)
 
@@ -425,7 +432,9 @@ class AgentRunner(
                      * 而且"失败就不该留下记录"这条规则只有在这里能保证 ——
                      * 工具自己不知道调用最终是成功还是抛异常。
                      */
-                    val target = if (messageId.isNotBlank()) rewindTarget(tool.name, args, remote != null) else null
+                    // 等审批期间可能已经换了目录。旧调用不能在新目录拍快照或执行。
+                    if (!selection.isCurrent()) return Triple(ToolOutcome.fail(WorkspaceSelection.Changed), 0, started)
+                    val target = if (messageId.isNotBlank()) rewindTarget(tool.name, args, context) else null
                     val snapshot = target?.let { path ->
                         runCatching {
                             Rewind.capture(conversationId, messageId, call.id, scope, path, remote)
@@ -433,12 +442,13 @@ class AgentRunner(
                     }
 
                     val outcome = runCatching {
+                        selection.checkCurrent()
                         tool.execute(args, context)
                     }.getOrElse {
                         ToolOutcome.fail("工具异常：${it.message ?: it.javaClass.simpleName}")
                     }
 
-                    if (outcome is ToolOutcome.Ok) {
+                    if (outcome is ToolOutcome.Ok && outcome.keepSnapshot) {
                         Rewind.commit(conversationId, snapshot)
                     } else {
                         Rewind.discard(conversationId, snapshot)
@@ -572,7 +582,7 @@ class AgentRunner(
          * 两者都只读目录树，同批并发不会互相影响。
          */
         "read_file", "list_dir", "read_skill", "web_fetch",
-        "search_content", "find_files" -> true
+        "search_content", "find_files", "file_info" -> true
         else -> false
     }
 

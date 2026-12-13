@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import com.simplechat.app.R
 import com.simplechat.app.agent.Workspace
 import com.simplechat.app.agent.WorkspaceKind
+import com.simplechat.app.agent.WorkspaceSelection
 import com.simplechat.app.data.Res
 import com.simplechat.app.ui.common.AppConfirmDialog
 import com.simplechat.app.ui.common.AppIcons
@@ -89,20 +90,22 @@ fun WorkspaceScreen(
     browseOnly: Boolean = false,
     /** 初始浏览目录。空 = 从当前绑定开始。 */
     startPath: String? = null,
+    onPicked: () -> Unit = onBack,
 ) {
     val colors = LocalChatColors.current
     val context = LocalContext.current
     val current by Workspace.current.collectAsState()
     val cloudBinding by com.simplechat.app.agent.CloudEnvs.binding.collectAsState()
-    val boundCloud = remember(cloudBinding, conversationId) {
-        com.simplechat.app.agent.CloudEnvs.envOf(conversationId)
+    val pending by com.simplechat.app.agent.CloudEnvs.pending.collectAsState()
+    val boundCloud = remember(cloudBinding, pending, conversationId) {
+        WorkspaceSelection.activeCloud(conversationId)
     }
 
     var browsePath by remember {
         mutableStateOf(
             startPath?.takeIf { it.isNotBlank() }
-                ?: current.path.takeIf { it.isNotBlank() }
-                ?: "/storage/emulated/0",
+                ?: current.path.takeIf { it.isNotBlank() && (!browseOnly || current.kind == WorkspaceKind.DEVICE) }
+                ?: android.os.Environment.getExternalStorageDirectory().absolutePath,
         )
     }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -118,7 +121,7 @@ fun WorkspaceScreen(
                 emptyList()
             } else {
                 runCatching {
-                    dir.listFiles().orEmpty()
+                    (dir.listFiles() ?: error(Res.get(R.string.workspace_no_permission)))
                         .filter { it.isDirectory && it.canRead() }
                         .sortedBy { it.name.lowercase() }
                 }.getOrElse {
@@ -130,8 +133,12 @@ fun WorkspaceScreen(
     }
 
     fun bind(path: String, kind: WorkspaceKind) {
-        val result = Workspace.bind(path, kind)
+        val result = WorkspaceSelection.bind(conversationId, path, kind)
         error = result.exceptionOrNull()?.message
+        if (result.isSuccess) {
+            browsePath = result.getOrThrow().path
+            if (browseOnly) onPicked()
+        }
     }
 
     Column(
@@ -213,7 +220,7 @@ fun WorkspaceScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         SmallAction(Res.get(R.string.workspace_cloud_unbind)) {
-                            conversationId?.let { com.simplechat.app.agent.CloudEnvs.unbind(it) }
+                            WorkspaceSelection.clearCloud(conversationId)
                         }
                     } else {
                         Text(
@@ -372,7 +379,7 @@ fun WorkspaceScreen(
                 ) {
                     SmallAction(Res.get(R.string.workspace_open_permissions), onOpenPermissions)
                     SmallAction(Res.get(R.string.workspace_reset)) {
-                        Workspace.unbind()
+                        WorkspaceSelection.unbind(conversationId)
                         browsePath = Workspace.requireRoot().absolutePath
                     }
                 }
@@ -477,10 +484,9 @@ fun WorkspaceScreen(
             initial = browsePath,
             onDismiss = { manualPath = false },
             onConfirm = { value ->
-                browsePath = value.trim()
                 manualPath = false
                 if (value.trim().isNotEmpty()) {
-                    Workspace.bind(value.trim(), WorkspaceKind.DEVICE)
+                    bind(value.trim(), WorkspaceKind.DEVICE)
                 }
             },
         )

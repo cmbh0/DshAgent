@@ -78,14 +78,15 @@ object Shell {
         val musl = withContext(Dispatchers.IO) { MuslEnv.prepare() }
         return if (musl != null) {
             exec(
-                argv = listOf(musl.busybox, "setsid", "sh", "-c", command),
+                argv = MuslBootstrap.argv(musl.busybox, command, musl.ownGroup),
                 cwd = cwd,
                 environment = musl.environment,
                 timeoutSeconds = timeoutSeconds,
-                ownGroup = true,
+                ownGroup = musl.ownGroup,
             )
         } else {
-            exec(
+            val reason = withContext(Dispatchers.IO) { MuslEnv.health().detail }
+            val result = exec(
                 argv = listOf("/system/bin/sh", "-c", command),
                 cwd = cwd,
                 environment = mapOf(
@@ -98,6 +99,7 @@ object Shell {
                 timeoutSeconds = timeoutSeconds,
                 ownGroup = false,
             )
+            result.copy(stderr = "（已回退到系统 sh：$reason）\n${result.stderr}".trimEnd())
         }
     }
 

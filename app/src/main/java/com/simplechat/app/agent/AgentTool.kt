@@ -67,7 +67,7 @@ data class ToolContext(
      * 写工具，它拿不到具体的工具实例，只能从这里知道"这是哪片磁盘"。
      */
     val remote: RemoteWorkspace? = null,
-    /** 快照作用域（`local` / `cloud:<envId>`）。与 [remote] 配套。 */
+    /** 快照作用域（local:<根目录> / cloud:<envId>）。与 [remote] 配套。 */
     val scope: String = "local",
     /** 取消信号。工具内部的长循环应当检查它。 */
     val isActive: () -> Boolean = { true },
@@ -116,6 +116,8 @@ sealed interface ToolOutcome {
          * 不该在消息末尾长出一排文件条。
          */
         val artifacts: List<String> = emptyList(),
+        /** 内容已一致的幂等写入不生成空的回滚步骤。 */
+        val keepSnapshot: Boolean = true,
     ) : ToolOutcome
 
     /** 失败。模型看到 [message] 后通常会自己改参重试。 */
@@ -128,7 +130,8 @@ sealed interface ToolOutcome {
             images: List<ImageInput> = emptyList(),
             files: List<String> = emptyList(),
             artifacts: List<String> = emptyList(),
-        ): ToolOutcome = Ok(output.take(MaxOutput), diff, images, files, artifacts)
+            keepSnapshot: Boolean = true,
+        ): ToolOutcome = Ok(output.take(MaxOutput), diff, images, files, artifacts, keepSnapshot)
 
         fun fail(message: String): ToolOutcome = Failed(message)
 

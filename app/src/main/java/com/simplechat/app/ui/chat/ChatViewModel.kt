@@ -60,6 +60,7 @@ import com.simplechat.app.agent.ScreenTools
 import com.simplechat.app.agent.Workspace
 import com.simplechat.app.agent.WebTools
 import com.simplechat.app.agent.WorkspaceKind
+import com.simplechat.app.agent.WorkspaceSelection
 import com.simplechat.app.skill.BuiltinSkills
 import com.simplechat.app.mcp.McpStore
 import com.simplechat.app.skill.SkillStore
@@ -614,7 +615,7 @@ class ChatViewModel(
      * 这里每次现算而不是 `by lazy`：技能页的开关随时会变，而这个列表的构造
      * 只是一个 listOf，不值得为它做缓存失效。
      */
-    private fun localTools(): List<com.simplechat.app.agent.AgentTool> {
+    private fun localTools(selection: WorkspaceSelection): List<com.simplechat.app.agent.AgentTool> {
         val client = ChatApi.defaultClient()
         /*
          * 没绑工作区 = 没有文件系统，也没有 shell。
@@ -626,7 +627,7 @@ class ChatViewModel(
          *
          * 绑了才挂：内置工作区、自选文件夹、云端环境都算绑。
          */
-        val bound = Workspace.current.value.kind != WorkspaceKind.NONE
+        val bound = selection.local.kind != WorkspaceKind.NONE
         val base = if (bound) BuiltinTools.all(client) else emptyList()
         // install_packages 只在内置环境可用的设备上挂：32 位设备上没有 Python，
         // 挂了也只能返回"装不了"，白占工具表的位置
@@ -2076,7 +2077,7 @@ class ChatViewModel(
     fun rewindPreview(target: UiMessage): List<com.simplechat.app.agent.FileChange> {
         val conversationId = currentConversationId ?: return emptyList()
         if (messages.none { it.id == target.id }) return emptyList()
-        val scope = CloudEnvs.envOf(conversationId)?.let { "cloud:${it.id}" } ?: "local"
+        val scope = WorkspaceSelection.capture(conversationId).scope
         // changes() 内部按 seq 边界取"这条消息及其之后"，与 rewindTo 的范围同一口径
         return runCatching {
             com.simplechat.app.agent.Rewind.changes(conversationId, target.id, scope)
@@ -2091,13 +2092,13 @@ class ChatViewModel(
      */
     private suspend fun rewindFiles(conversationId: String, ids: Set<String>): RewindReport {
         if (ids.isEmpty()) return RewindReport()
-        val cloud = CloudEnvs.envOf(conversationId)
+        val selection = WorkspaceSelection.capture(conversationId)
         return withContext(Dispatchers.IO) {
             Rewind.rewind(
                 conversationId = conversationId,
                 messageIds = ids,
-                scope = cloud?.let { "cloud:${it.id}" } ?: "local",
-                remote = cloud?.let { RemoteWorkspaces.of(it) },
+                scope = selection.scope,
+                remote = selection.cloud?.let { RemoteWorkspaces.of(it) },
             )
         }
     }
@@ -2948,7 +2949,7 @@ class ChatViewModel(
     }
 
     /**
-     * 已经上传过的附件（会话 + 附件文件 → 工作区路径）。
+     * 已经上传过的附件（会话 + 工作区 + 附件文件 → 工作区路径）。
      *
      * 历史里的附件**每一轮都会重新参与请求组装**，没有这层记忆的话，
      * 一个 80MB 的视频会在每次追问时重传一遍。进程重启后重传一次可以接受。
@@ -2967,15 +2968,21 @@ class ChatViewModel(
      */
     private suspend fun attachFilesToWorkspace(
         attachments: List<Attachment>,
+        selection: WorkspaceSelection = WorkspaceSelection.capture(currentConversationId),
     ): List<Attachment> {
         if (attachments.none { it.isFile }) return attachments
-        val conversation = currentConversationId
-        val cloud = conversation?.let { CloudEnvs.envOf(it) }
+        val conversation = selection.conversationId
+        val cloud = selection.cloud
         return attachments.map { attachment ->
             if (!attachment.isFile) return@map attachment
             withContext(Dispatchers.IO) {
-                val key = "${conversation.orEmpty()}:${attachment.path.orEmpty()}"
-                uploadedAttachments[key]?.let { return@withContext attachment.copy(remotePath = it) }
+                selection.checkCurrent()
+                val key = "${conversation.orEmpty()}:${selection.scope}:${attachment.path.orEmpty()}"
+                uploadedAttachments[key]?.let { cached ->
+                    if (cloud != null || runCatching { Workspace.resolve(cached, selection.local.root).isFile }.getOrDefault(false)) {
+                        return@withContext attachment.copy(remotePath = cached)
+                    }
+                }
                 runCatching {
                     val local = java.io.File(
                         Workspace.appDir(),
@@ -2987,7 +2994,7 @@ class ChatViewModel(
                         RemoteWorkspaces.of(cloud).uploadFile("uploads", name, local)
                         "uploads/$name"
                     } else {
-                        Workspace.storeUpload(local, attachment.name)
+                        Workspace.storeUpload(local, attachment.name, selection.local.root)
                     }
                     uploadedAttachments[key] = remote
                     attachment.copy(remotePath = remote)
@@ -3153,11 +3160,11 @@ class ChatViewModel(
     }
 
     /** Agent 的说明：工具使用规范 + 工作区说明 + 已启用技能的目录 + 本轮被 @ 的能力。 */
-    private fun agentSystemPrefix(mentions: List<MentionRef>, conversationId: String): String = buildString {
-        val cloud = CloudEnvs.envOf(conversationId)
+    private fun agentSystemPrefix(mentions: List<MentionRef>, selection: WorkspaceSelection): String = buildString {
+        val cloud = selection.cloud
         append(
             AgentPrompt.system(
-                root = if (cloud != null) "/（云端工作区根）" else (Workspace.rootOrNull()?.absolutePath ?: "files/workspace"),
+                root = if (cloud != null) "/（云端工作区根）" else selection.local.path,
                 cloud = cloud != null,
                 /*
                  * 两件事按**实际挂上去没有**说，不是按"支持不支持"说。
@@ -3169,7 +3176,7 @@ class ChatViewModel(
                 web = BuiltinSkills.enabled(BuiltinSkills.Browser),
                 ssh = cloud?.isSsh == true,
                 // 没绑工作区：提示词里不能出现任何路径，否则它会照着编
-                plain = cloud == null && Workspace.current.value.kind == WorkspaceKind.NONE,
+                plain = cloud == null && selection.local.kind == WorkspaceKind.NONE,
             ),
         )
         if (cloud != null) {
@@ -3181,7 +3188,7 @@ class ChatViewModel(
             appendLine("当前工作区是云端环境「${cloud.name}」（${cloud.hostLabel}）。所有路径都相对于工作区根目录，写相对路径。")
             appendLine("每次 run_shell 都是独立会话，不保留 cd 和环境变量；需要连续状态就写进一条命令或用 && 串起来。")
         } else {
-            val info = Workspace.current.value
+            val info = selection.local
             // NONE = 普通对话：目录还是内置那个，模型不需要知道"有没有绑过工作区"
             if (info.kind != WorkspaceKind.INTERNAL && info.kind != WorkspaceKind.NONE) {
                 appendLine()
@@ -3221,10 +3228,11 @@ class ChatViewModel(
      */
     private suspend fun agentHistory(
         mentions: List<MentionRef>,
-        conversationId: String,
+        selection: WorkspaceSelection,
     ): List<OutMessageDto> {
-        val base = buildRequestMessages()
-        val prefix = agentSystemPrefix(mentions, conversationId)
+        val base = buildRequestMessages(selection)
+        selection.checkCurrent()
+        val prefix = agentSystemPrefix(mentions, selection)
         val systemTexts = base.filter { it.role == "system" }
             .mapNotNull { msg -> runCatching { msg.content.jsonPrimitive.contentOrNull }.getOrNull() }
             .filter { it.isNotBlank() }
@@ -3336,7 +3344,8 @@ class ChatViewModel(
              * catch 里把未完成的调用收口成「已停止」，再原样抛出，取消语义不变。
              */
             try {
-            val history = runCatching { agentHistory(mentions, conversationId) }.getOrElse {
+            val selection = WorkspaceSelection.capture(conversationId)
+            val history = runCatching { agentHistory(mentions, selection) }.getOrElse {
                 failure = it.message ?: "组装请求失败"
                 emptyList()
             }
@@ -3360,7 +3369,7 @@ class ChatViewModel(
                  * 同名不同义的工具同时挂上去，模型会挑错，而且用户看不出来它挑错了。
                  * MCP / 屏幕工具照旧 —— 它们本来就不属于"工作区"这一层。
                  */
-                val cloud = CloudEnvs.envOf(conversationId)
+                val cloud = selection.cloud
                 val remote = cloud?.let { RemoteWorkspaces.of(it) }
                 /*
                  * 云端会话只挂云端工具。联网检索不在这里做第二份：手机端的
@@ -3371,7 +3380,7 @@ class ChatViewModel(
                 val workspaceTools = if (remote != null) {
                     CloudTools.all(remote) + RewindTool
                 } else {
-                    localTools() + if (ScreenAutomation.isAvailable()) ScreenTools.all() else emptyList()
+                    localTools(selection) + if (ScreenAutomation.isAvailable()) ScreenTools.all() else emptyList()
                 }
                 /*
                  * 定时任务工具**不跟着工作区走**：它操作的是这台手机的系统闹钟，
@@ -3416,7 +3425,8 @@ class ChatViewModel(
                      */
                     messageId = replyId,
                     remote = remote,
-                    scope = cloud?.let { "cloud:${it.id}" } ?: "local",
+                    scope = selection.scope,
+                    selection = selection,
                     /*
                      * Anthropic 通道的工具循环属于另一套块协议，这里仍走 Chat
                      * Completions；Responses 显式切换，不能靠"模型名像 GPT"去猜。
@@ -3746,7 +3756,9 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun buildRequestMessages(): List<OutMessageDto> {
+    private suspend fun buildRequestMessages(
+        selection: WorkspaceSelection = WorkspaceSelection.capture(currentConversationId),
+    ): List<OutMessageDto> {
         val request = mutableListOf<OutMessageDto>()
 
         val system = settings.composedSystemPrompt(presets)
@@ -3812,7 +3824,7 @@ class ChatViewModel(
                 content = if (message.role != MessageRole.USER || message.attachments.isEmpty()) {
                     MessageContent.text(text)
                 } else {
-                    userContent(text, attachFilesToWorkspace(outgoingAttachments(message.attachments)))
+                    userContent(text, attachFilesToWorkspace(outgoingAttachments(message.attachments), selection))
                 },
             )
         }

@@ -65,7 +65,7 @@ object AgentPrompt {
         run_shell 也在这个目录里执行。你无法读写工作区之外的文件（技能例外：用 read_skill 读）。
         改文件以工具的回执为准：回执说「没有被修改」「没有执行」就是没改成，不要向用户报告已完成。
 
-        **你的工具**：read_file / write_file / edit_file / patch_file（多处改一次落盘）/ list_dir /
+        **你的工具**：read_file / write_file / edit_file / patch_file（多处改一次落盘）/ list_dir / file_info（位置、字节数、可选 SHA-256）/
         search_content（按内容搜）/ find_files（按名字找）/ file_ops（mkdir / move / copy / delete）/
         run_shell / python。
 

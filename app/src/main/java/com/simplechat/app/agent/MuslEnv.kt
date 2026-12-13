@@ -3,7 +3,6 @@ package com.simplechat.app.agent
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
-import android.system.Os
 import com.simplechat.app.util.AppLog
 import java.io.File
 import java.util.TimeZone
@@ -65,10 +64,10 @@ object MuslEnv {
     val DroppedVariables: Set<String> = setOf("LD_PRELOAD", "LD_LIBRARY_PATH")
 
     /** 一次命令执行要用的东西：可执行文件路径 + 环境变量。 */
-    class Session(val busybox: String, val environment: Map<String, String>)
+    class Session(val busybox: String, val environment: Map<String, String>, val ownGroup: Boolean)
 
     /** 自检结果。[ok] 为假时 [detail] 是给人看的原因。 */
-    data class Health(val ok: Boolean, val detail: String)
+    data class Health(val ok: Boolean, val detail: String, val ownGroup: Boolean = false)
 
     private val lock = Any()
 
@@ -113,6 +112,9 @@ object MuslEnv {
     fun unsupportedReason(): String? {
         if (supported()) return null
         val abis = Build.SUPPORTED_ABIS.joinToString(" / ")
+        if (Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "x86_64" }) {
+            return "安装包未解出 libbusybox.so（$abis），请重新安装完整的 APK。当前使用系统 sh。"
+        }
         return "这台设备的 CPU 架构（$abis）没有对应的内置工具箱，目前只支持 arm64-v8a 与 x86_64。" +
             "shell 会退回系统自带的 sh，Python 不可用。"
     }
@@ -126,125 +128,64 @@ object MuslEnv {
      * 结果在进程内缓存。**只有它过了，[Shell] 才走工具箱**；否则退回系统 sh ——
      * 宁可少一截能力，也不能让每条命令都死在同一个地方。
      */
-    fun health(refresh: Boolean = false): Health {
-        if (!refresh) health?.let { return it }
-        val result = probe()
-        health = result
-        if (!result.ok) AppLog.w(Tag, "工具箱自检未通过：${result.detail}")
-        return result
-    }
-
-    private fun probe(): Health {
+    fun health(refresh: Boolean = false): Health = synchronized(lock) {
         val binary = busybox() ?: return Health(false, "App 还没初始化完")
         if (!binary.isFile) return Health(false, unsupportedReason() ?: "找不到 ${binary.name}")
-        return try {
-            val process = ProcessBuilder(binary.absolutePath, "sh", "-c", "echo dsha-ok")
-                .redirectErrorStream(true)
-                .apply { DroppedVariables.forEach(environment()::remove) }
-                .start()
-            runCatching { process.outputStream.close() }
-            val output = process.inputStream.bufferedReader().readText().trim()
-            if (!process.waitFor(15, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                return Health(false, "自检命令 15 秒没有返回")
-            }
-            val code = process.exitValue()
-            when {
-                code == 0 && output == "dsha-ok" -> Health(true, versionLabel())
-                else -> Health(
-                    false,
-                    buildString {
-                        append("自检命令退出码 ").append(code)
-                        Shell.signalHint(code)?.let { append("（").append(it).append("）") }
-                        if (output.isNotBlank()) append("：").append(output.take(200))
-                    },
-                )
-            }
-        } catch (e: Exception) {
-            Health(false, "起不来：${e.message}")
+        val cached = health
+        // 一次暂时性失败不能把本进程永久锁在系统 sh；但连续失败也不必每条命令都等自检。
+        if (!refresh && cached != null) {
+            if (cached.ok && layoutReady(binary.parentFile!!)) return cached
+            if (!cached.ok && System.nanoTime() - lastProbeNanos < 10_000_000_000L) return cached
         }
-    }
-
-    // ── 准备 ─────────────────────────────────────────────────
-
-    /**
-     * 准备好环境并返回一次执行要用的东西；工具箱不可用时返回 null。
-     *
-     * 幂等且便宜：目录与软链只在首次（或 App 升级后）建一次，之后每次调用
-     * 只是刷新 DNS 并拼一张环境变量表。
-     */
-    fun prepare(): Session? {
-        if (!supported()) return null
-        if (!health().ok) return null
-        val binary = busybox() ?: return null
-        return runCatching {
-            ensureLayout()
+        val result = try {
+            ensureLayout(refresh)
             refreshResolvConf()
-            Session(binary.absolutePath, environment())
-        }.onFailure { AppLog.w(Tag, "准备运行环境失败", it) }.getOrNull()
+            val group = MuslBootstrap.probe(binary.absolutePath, homeDir(), environment())
+            Health(true, versionLabel(), ownGroup = group)
+        } catch (e: Exception) {
+            Health(false, "启动自检失败：${e.message ?: e.javaClass.simpleName}")
+        }
+        lastProbeNanos = System.nanoTime()
+        if (cached?.ok != result.ok) PyRuntime.invalidate()
+        health = result
+        if (!result.ok) AppLog.w(Tag, "工具箱自检未通过：${result.detail}")
+        result
     }
 
-    /** 建目录、建命令软链、写 etc 下的静态文件。 */
-    fun ensureLayout() {
-        val native = nativeDir()?.absolutePath ?: error("App 还没初始化完")
-        if (preparedFor == native) return
-        synchronized(lock) {
-            if (preparedFor == native) return
-            listOf(binDir(), etcDir(), homeDir(), tmpDir()).forEach { it.mkdirs() }
-            linkCommands(native)
-            writeStaticEtc()
-            writeCaBundle()
-            writePipConfig()
-            preparedFor = native
+    private var lastProbeNanos = 0L
+
+    /** 准备和自检必须使用同一套布局、环境和启动命令。 */
+    fun prepare(): Session? = synchronized(lock) {
+        val state = health()
+        if (!state.ok) return null
+        val binary = busybox() ?: return null
+        try {
+            refreshResolvConf()
+            Session(binary.absolutePath, environment(), state.ownGroup)
+        } catch (e: Exception) {
+            health = Health(false, "准备运行环境失败：${e.message}")
+            AppLog.w(Tag, "准备运行环境失败", e)
+            null
         }
     }
 
-    /**
-     * 命令软链：`bin/<applet>` → `libbusybox.so`，`bin/python3` 等 → `libdshaexec.so`。
-     *
-     * `ash` 自己不需要它们（编译时开了 standalone，applet 名直接可用），
-     * 需要的是**别的程序**：`tar czf` 要 exec 一个叫 gzip 的东西，
-     * Python 的 `subprocess.run(["grep", ...])` 要在 PATH 里找到 grep。
-     *
-     * 软链的目标是 nativeLibraryDir 下的绝对路径，而那个目录每次安装 / 升级都换名字。
-     * 所以把目标路径记在 `.target` 里，对不上就整批重建。
-     */
-    private fun linkCommands(native: String) {
-        val bin = binDir()
-        val marker = File(bin, ".target")
-        val stamp = "$native\n${BusyBoxVersion}\n"
-        if (marker.isFile && runCatching { marker.readText() }.getOrNull() == stamp &&
-            File(bin, "sh").exists()
-        ) {
-            return
-        }
-        bin.listFiles()?.forEach { runCatching { it.delete() } }
+    private fun layoutReady(native: File) =
+        preparedFor == native.absolutePath && homeDir().isDirectory && tmpDir().isDirectory &&
+            etcDir().isDirectory && MuslBootstrap.ready(native, binDir())
 
-        val busybox = File(native, "libbusybox.so").absolutePath
-        val process = ProcessBuilder(busybox, "--install", "-s", bin.absolutePath)
-            .redirectErrorStream(true)
-            .apply { DroppedVariables.forEach(environment()::remove) }
-            .start()
-        runCatching { process.outputStream.close() }
-        val output = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(30, TimeUnit.SECONDS)) process.destroyForcibly()
-        if (!File(bin, "sh").exists()) {
-            error("建立命令软链失败：${output.take(300).ifBlank { "busybox --install 没有产出" }}")
+    /** 建目录、修复命令软链、写 etc 下的静态文件。 */
+    fun ensureLayout(refresh: Boolean = false): Unit = synchronized(lock) {
+        val native = nativeDir() ?: error("App 还没初始化完")
+        if (!refresh && layoutReady(native)) return
+        listOf(binDir(), etcDir(), homeDir(), tmpDir()).forEach {
+            check(it.isDirectory || it.mkdirs()) { "无法创建运行目录：${it.path}" }
         }
-
-        val launcher = File(native, "libdshaexec.so")
-        if (launcher.isFile) {
-            PythonCommands.forEach { name ->
-                val link = File(bin, name)
-                runCatching { link.delete() }
-                runCatching { Os.symlink(launcher.absolutePath, link.absolutePath) }
-                    .onFailure { AppLog.w(Tag, "建软链失败：$name", it) }
-            }
-        }
-        marker.writeText(stamp)
+        MuslBootstrap.linkCommands(native, binDir(), refresh)
+        writeStaticEtc()
+        writeCaBundle()
+        writePipConfig()
+        preparedFor = native.absolutePath
     }
-
-    private val PythonCommands = listOf("python3", "python", "pip3", "pip")
 
     /** 安卓的用户名约定：应用 uid 10234 → `u0_a234`。只是给 `whoami` / `ls -l` 一个名字。 */
     internal fun userName(uid: Int): String {
@@ -358,7 +299,7 @@ object MuslEnv {
             }
         }
         val text = resolvConf(servers.toList())
-        if (text == lastResolvConf) return
+        if (text == lastResolvConf && File(etcDir(), "resolv.conf").isFile) return
         writeIfChanged(File(etcDir(), "resolv.conf"), text)
         lastResolvConf = text
     }
@@ -421,6 +362,7 @@ object MuslEnv {
             put("MUSL_ETC", etcDir().absolutePath)
             put("MUSL_SHELL", busybox)
             put("DSHA_BIN", bin)
+            loader()?.let { put("DSHA_MUSL_LOADER", it.absolutePath) }
             put("PIP_CACHE_DIR", File(context()?.cacheDir ?: tmpDir(), "pip").absolutePath)
             python?.let { put("DSHA_PYTHON_HOME", it.absolutePath) }
             File(etcDir(), "cacert.pem").takeIf { it.length() > 0 }?.let {

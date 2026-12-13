@@ -155,6 +155,7 @@
     <!-- ── Agent / tools / terminal / skills / MCP ─────────── -->
     <string name="composer_agent">Agent</string>
     <string name="tool_read_file">Read file</string>
+    <string name="tool_file_info">Inspect file</string>
     <string name="tool_write_file">Write file</string>
     <string name="tool_edit_file">Edit file</string>
     <string name="tool_list_dir">List directory</string>

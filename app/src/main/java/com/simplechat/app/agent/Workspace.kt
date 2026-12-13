@@ -199,6 +199,9 @@ object Workspace {
      * 混进来会让"绑定失败"和"没给权限"变成同一个说不清的错误。
      */
     fun bind(path: String, kind: WorkspaceKind, label: String? = null): Result<WorkspaceInfo> {
+        if (!File(path).isAbsolute || kind == WorkspaceKind.NONE) {
+            return Result.failure(IllegalArgumentException("请选择有效的工作区绝对路径：$path"))
+        }
         val dir = runCatching { File(path).canonicalFile }.getOrElse {
             return Result.failure(IllegalArgumentException("路径不合法：$path"))
         }
@@ -209,7 +212,7 @@ object Workspace {
          * 目录照样可能返回 true（系统给的是一个只看得到媒体文件的过滤视图），于是绑定
          * 「成功」了，之后却列不出文件、写不进去。在入口拦住，并说清楚要去哪儿开。
          */
-        if (kind != WorkspaceKind.INTERNAL && onSharedStorage(dir.path) && !hasStorageAccess()) {
+        if (onSharedStorage(dir.path) && !hasStorageAccess()) {
             return Result.failure(
                 SecurityException("还没有「所有文件访问」权限，绑定了也读写不了。先到「设置 → 权限管理」打开它。"),
             )
@@ -388,13 +391,12 @@ object Workspace {
      * 重名不覆盖：加 `-1` / `-2` 后缀，否则同一个文件名传两次，第一条消息
      * 里的路径会悄悄指向第二份内容。
      */
-    fun storeUpload(source: File, name: String): String {
-        val root = rootOrNull() ?: error("工作区未初始化")
-        val dir = File(root, "uploads").apply { mkdirs() }
+    fun storeUpload(source: File, name: String, root: File = requireRoot()): String {
+        val dir = resolve("uploads", root).apply { mkdirs() }
         val safe = sanitizeFileName(name)
         var dest = File(dir, safe)
         var index = 1
-        while (dest.exists()) {
+        while (dest.exists() || java.nio.file.Files.isSymbolicLink(dest.toPath())) {
             val base = safe.substringBeforeLast('.', safe)
             val ext = safe.substringAfterLast('.', "")
             dest = File(dir, if (ext.isEmpty()) "$base-$index" else "$base-$index.$ext")
@@ -434,30 +436,40 @@ object Workspace {
      * @throws SecurityException 路径越界
      * @throws IllegalStateException 工作区当前不可访问（原因见 [accessProblem]）
      */
-    fun resolve(path: String): File {
+    fun resolve(path: String, expectedRoot: File = requireRoot()): File {
+        val bound = requireRoot()
+        check(bound == expectedRoot) { WorkspaceSelection.Changed }
         accessProblem()?.let { throw IllegalStateException(it) }
-        val base = requireRoot().canonicalFile
-        val cleaned = path.trim().removePrefix("file://")
+        val base = bound.canonicalFile
+        val raw = path.trim()
+        // file:// 是真实路径，不是工作区虚拟根。按 URI 解码空格和中文；不接受其它 provider。
+        val fileUri = raw.startsWith("file://", ignoreCase = true)
+        val cleaned = if (fileUri) {
+            runCatching { File(java.net.URI(raw)).path }.getOrElse {
+                throw IllegalArgumentException("无效的本机文件路径：$path")
+            }
+        } else {
+            require("://" !in raw) { "文件工具需要工作区内的相对或绝对路径：$path" }
+            raw
+        }
         if (!cleaned.startsWith("/")) return confine(File(base, cleaned), base, path)
 
         // 真实的绝对路径，且就在工作区里
         val absolute = runCatching { File(cleaned).canonicalFile }.getOrNull()
         if (absolute != null && inside(absolute, base)) return absolute
         // 字面上从工作区根出发、解析完却到了外面（`<根>/../别处`）：明确的越界，不往回映射
-        val literalRoots = listOf(base.path, _current.value.path).filter { it.isNotBlank() }
+        val literalRoots = listOf(base.path, bound.path).filter { it.isNotBlank() }
         if (literalRoots.any { cleaned == it || cleaned.startsWith("$it/") }) {
             throw SecurityException("路径越界：$path")
         }
 
-        // 把工作区当根的写法
-        val virtual = confine(File(base, cleaned.trimStart('/')), base, path)
-        val plausible = virtual.exists() || virtual.parentFile?.isDirectory == true
-        if (!plausible && looksLikeDevicePath(cleaned)) {
+        // 即使旧版在工作区里误建过同名目录，也不能把明确的设备路径再映射进去。
+        if (fileUri || looksLikeDevicePath(cleaned)) {
             throw SecurityException(
                 "路径在工作区之外：$cleaned。文件工具只能读写工作区（${base.path}）里的东西，请改用相对路径。",
             )
         }
-        return virtual
+        return confine(File(base, cleaned.trimStart('/')), base, path)
     }
 
     private fun inside(file: File, base: File): Boolean =
@@ -472,8 +484,8 @@ object Workspace {
     /**
      * 看起来是不是一条真实的安卓设备路径。
      *
-     * 只在「按工作区内路径解释说不通」时才用它判越界（见 [resolve]）：工程里叫
-     * `data/`、`system/` 的顶层目录很常见，不能光凭名字就把 `/data/train.csv` 拒掉。
+     * 工程里也会有 data/，不能光凭名字就把 /data/train.csv 拒掉。
+     * 确实要访问项目里的 system/、storage/ 等目录时，可写显式相对路径。
      */
     internal fun looksLikeDevicePath(path: String): Boolean {
         val exact = listOf("/sdcard", "/storage", "/mnt", "/proc", "/dev", "/sys", "/system", "/vendor", "/apex")
@@ -487,7 +499,9 @@ object Workspace {
     fun relative(file: File): String {
         val base = requireRoot().canonicalFile.path
         val path = runCatching { file.canonicalFile.path }.getOrDefault(file.path)
-        return if (path.startsWith(base)) path.removePrefix(base).trimStart(File.separatorChar) else path
+        return if (path == base || path.startsWith(base + File.separator)) {
+            path.removePrefix(base).trimStart(File.separatorChar)
+        } else path
     }
 
     /**

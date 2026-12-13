@@ -133,6 +133,7 @@ object FileSearch {
                 ?: return
             for (child in children) {
                 if (truncated) return
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
                 if (child.isDirectory) {
                     if (child.name !in IgnoreDirs) walk(child)
                     continue
@@ -201,6 +202,7 @@ object FileSearch {
                     ?: return
                 for (child in children) {
                     if (found.size >= max) return
+                    if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
                     if (child.isDirectory) {
                         if (child.name !in IgnoreDirs) walk(child)
                         continue

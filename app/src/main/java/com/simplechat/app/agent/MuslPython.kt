@@ -156,6 +156,7 @@ object MuslPython {
                 }
                 val loader = MuslEnv.loader()?.takeIf { it.isFile }
                     ?: throw IllegalStateException("安装包里缺少 libmusl.so，请重新安装 App。")
+                check(MuslEnv.launcher()?.isFile == true) { "安装包里缺少 libdshaexec.so，请重新安装 App。" }
                 val build = Builds[elfMachine(loader)]
                     ?: throw IllegalStateException("认不出这台设备是 arm64 还是 x86_64")
 

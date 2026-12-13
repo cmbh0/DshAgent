@@ -157,6 +157,7 @@
     <!-- ── Agent / 工具 / 终端 / 技能 / MCP ───────────────── -->
     <string name="composer_agent">Agent</string>
     <string name="tool_read_file">读取文件</string>
+    <string name="tool_file_info">查看文件信息</string>
     <string name="tool_write_file">写入文件</string>
     <string name="tool_edit_file">修改文件</string>
     <string name="tool_list_dir">查看目录</string>

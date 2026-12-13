@@ -221,7 +221,7 @@ fun RootScreen() {
         // 二级页面返回设置，设置返回聊天 —— 直接回聊天会把用户从"我刚在看的那一页"
         // 甩得太远，想改回上一项还要重走一遍
         route = when (route) {
-            Route.WORKSPACE -> workspaceReturn
+            Route.WORKSPACE -> Route.WORKSPACE_PICK
             Route.WORKSPACE_PICK -> workspaceReturn
             // 终端是从对话页进的（设置里那条入口已删）—— 回它自己的来处
             Route.TERMINAL -> Route.CHAT
@@ -437,8 +437,8 @@ fun RootScreen() {
                              * 它本来就不该知道路由长什么样。
                              */
                             onOpenFiles = {
-                                val cloudEnv = com.simplechat.app.agent.CloudEnvs
-                                    .envOf(chatViewModel.currentConversationId)
+                                val cloudEnv = com.simplechat.app.agent.WorkspaceSelection
+                                    .activeCloud(chatViewModel.currentConversationId)
                                 if (cloudEnv != null) {
                                     filesEnvId = cloudEnv.id
                                     route = Route.CLOUD_FILES
@@ -500,6 +500,7 @@ fun RootScreen() {
                             onBack = { route = profileReturn },
                         )
                         Route.WORKSPACE_PICK -> WorkspacePickerScreen(
+                            conversationId = chatViewModel.currentConversationId,
                             onBack = { route = workspaceReturn },
                             onOpenDetail = {
                                 workspaceBrowse = false
@@ -507,7 +508,6 @@ fun RootScreen() {
                             },
                             onPickDevice = {
                                 workspaceBrowse = true
-                                workspaceReturn = Route.WORKSPACE_PICK
                                 route = Route.WORKSPACE
                             },
                             onPickCloud = {
@@ -518,7 +518,8 @@ fun RootScreen() {
                             onPickedInternal = { route = workspaceReturn },
                         )
                         Route.WORKSPACE -> WorkspaceScreen(
-                            onBack = { route = workspaceReturn },
+                            onBack = { route = Route.WORKSPACE_PICK },
+                            onPicked = { route = workspaceReturn },
                             onOpenPermissions = { route = Route.PERMISSIONS },
                             conversationId = chatViewModel.currentConversationId,
                             onOpenCloud = {

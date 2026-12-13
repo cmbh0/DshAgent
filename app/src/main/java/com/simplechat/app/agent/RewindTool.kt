@@ -69,7 +69,7 @@ object RewindTool : AgentTool {
             if (cloud) {
                 it.removePrefix("file://").trimStart('/').ifEmpty { null }
             } else {
-                runCatching { Workspace.resolve(it).absolutePath }.getOrNull()
+                runCatching { Workspace.resolve(it, ctx.workspace).absolutePath }.getOrNull()
                     ?: return ToolOutcome.fail("路径越界：$it")
             }
         }

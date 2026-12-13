@@ -23,7 +23,7 @@ internal data class RewindEntry(
     /** 产生这次改动的 AI 消息 id。回滚的边界就是它。 */
     val messageId: String,
     val toolCallId: String? = null,
-    /** `local` 或 `cloud:<envId>`。云端与本地同名路径互不干扰。 */
+    /** local:<根目录> 或 cloud:<envId>；旧记录只有 local。 */
     val scope: String,
     /** 本地是绝对路径；云端是相对工作区根的路径。 */
     val path: String,
@@ -124,6 +124,15 @@ data class RewindReport(
  * 单条会话最多保留 [MaxEntries] 条，超出丢最老的（连同备份）。
  */
 object Rewind {
+
+    /** 新快照按目录隔离；升级前只记了 local 的快照也必须落在当前工作区里。 */
+    private fun RewindEntry.inScope(requested: String): Boolean {
+        if (!requested.startsWith("local:")) return scope == requested
+        if (scope != requested && scope != "local") return false
+        val root = requested.removePrefix("local:")
+        return root.isNotBlank() && path.startsWith(root + File.separator) &&
+            runCatching { File(path).canonicalPath == path }.getOrDefault(false)
+    }
 
     /** 单个文件最多备份 8 MB。再大的文件备份一次就是几秒 IO，且很少是"改代码"。 */
     private const val MaxBackupBytes = 8L * 1024 * 1024
@@ -355,7 +364,7 @@ object Rewind {
      * `removed` 是回滚后**消失**的行 —— 也就是 `compute(现在, 回滚后)`。
      */
     fun changes(conversationId: String, messageId: String, scope: String): List<FileChange> {
-        val all = load(conversationId).filter { it.scope == scope }
+        val all = load(conversationId).filter { it.inScope(scope) }
         val boundary = all.filter { it.messageId == messageId }.minOfOrNull { it.seq } ?: return emptyList()
         val affected = all.filter { it.seq >= boundary }.sortedBy { it.seq }
 
@@ -403,7 +412,7 @@ object Rewind {
      * 只要拿到 `seq >= abc 第一条记录` 的消息集合即可。
      */
     fun messageIdsSince(conversationId: String, messageId: String, scope: String): Set<String> {
-        val all = load(conversationId).filter { it.scope == scope }
+        val all = load(conversationId).filter { it.inScope(scope) }
         val boundary = all.filter { it.messageId == messageId }.minOfOrNull { it.seq } ?: return emptySet()
         return all.filter { it.seq >= boundary }.map { it.messageId }.toSet()
     }
@@ -423,7 +432,7 @@ object Rewind {
     ): Set<String> {
         val ids = LinkedHashSet<String>()
         load(conversationId)
-            .filter { it.scope == scope }
+            .filter { it.inScope(scope) }
             .sortedByDescending { it.seq }
             .forEach { if (it.messageId != exclude) ids += it.messageId }
         return ids.take(turns.coerceIn(1, 20)).toSet()
@@ -452,7 +461,7 @@ object Rewind {
         val all = load(conversationId)
         val selected = all.filter {
             it.messageId in messageIds &&
-                it.scope == scope &&
+                it.inScope(scope) &&
                 (pathFilter == null || it.path == pathFilter)
         }
         if (selected.isEmpty()) return@withContext RewindReport(dryRun = dryRun)
@@ -512,7 +521,7 @@ object Rewind {
             deleted = deleted,
             failed = failed.distinct(),
             missing = missing.distinct(),
-            dryRun = false,
+            dryRun = dryRun,
         )
     }
 
@@ -545,9 +554,7 @@ object Rewind {
             runCatching { remote.upload(dir, name, bytes) }.isSuccess
         } else {
             runCatching {
-                val file = File(path)
-                file.parentFile?.mkdirs()
-                file.writeBytes(bytes)
+                TextEdits.writeVerified(File(path), bytes)
             }.isSuccess
         }
     }

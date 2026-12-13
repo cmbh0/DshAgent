@@ -32,6 +32,7 @@ object BuiltinTools {
 
     fun all(client: OkHttpClient): List<AgentTool> = listOf(
         ReadFile,
+        FileInfo,
         WriteFile,
         EditFile,
         PatchFile,
@@ -41,8 +42,53 @@ object BuiltinTools {
         FileOps,
         RunShell,
         RunPython,
-        ReadSkill,
-    )
+    ).map(::LocalTool) + ReadSkill
+
+    /** 只处理当前请求绑定的目录。审批后换了工作区，不能让相同路径落到别处。 */
+    private class LocalTool(private val delegate: AgentTool) : AgentTool by delegate {
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
+            if (!ctx.isActive() || ctx.remote != null || ctx.workspace != Workspace.rootOrNull() ||
+                Workspace.kind() == WorkspaceKind.NONE
+            ) return ToolOutcome.fail(WorkspaceSelection.Changed)
+            return try {
+                Workspace.accessProblem()?.let { return ToolOutcome.fail(it) }
+                delegate.execute(args, ctx)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ToolOutcome.fail(e.message ?: "无法访问工作区：${ctx.workspace.path}")
+            }
+        }
+    }
+
+    private object FileInfo : AgentTool {
+        override val name = "file_info"
+        override val description =
+            "确认文件或目录在本机工作区的真实位置、大小、最后修改时间。需核对文件内容时传 sha256=true，不会读取正文到对话。"
+        override val parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("path") { put("type", "string") }
+                putJsonObject("sha256") { put("type", "boolean") }
+            }
+            putJsonArray("required") { add("path") }
+        }
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
+            val path = args.str("path") ?: return ToolOutcome.fail("缺少 path")
+            return withContext(Dispatchers.IO) {
+                val file = Workspace.resolve(path, ctx.workspace)
+                if (!file.exists()) return@withContext ToolOutcome.fail("路径不存在：${file.absolutePath}")
+                if (!file.isDirectory && !file.isFile) return@withContext ToolOutcome.fail("不是普通文件或目录")
+                ToolOutcome.ok(buildString {
+                    append(if (file.isDirectory) "目录" else "文件").append("：").append(file.absolutePath)
+                    if (file.isFile) append("\n大小：").append(file.length()).append(" B")
+                    append("\n修改时间：").append(java.time.Instant.ofEpochMilli(file.lastModified()))
+                    if (file.isFile && args.bool("sha256") == true) append("\nSHA-256: ").append(TextEdits.sha256(file))
+                })
+            }
+        }
+    }
 
     // ── 读文件 ────────────────────────────────────────────────
 
@@ -62,15 +108,17 @@ object BuiltinTools {
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
             val path = args.str("path") ?: return ToolOutcome.fail("缺少 path")
-            val file = Workspace.resolve(path)
+            val file = Workspace.resolve(path, ctx.workspace)
             if (!file.exists()) return ToolOutcome.fail("文件不存在：${Workspace.relative(file)}")
             if (file.isDirectory) return ToolOutcome.fail("这是目录，请用 list_dir")
+            if (!file.isFile) return ToolOutcome.fail("不是普通文件：${file.path}")
             if (file.length() > MaxReadBytes) {
                 return ToolOutcome.fail("文件过大（${file.length() / 1024} KB），请用 offset/limit 分段读")
             }
             val offset = (args.int("offset") ?: 1).coerceAtLeast(1)
             val limit = (args.int("limit") ?: 400).coerceIn(1, 2000)
             val lines = withContext(Dispatchers.IO) { file.readLines() }
+            if (lines.isEmpty()) return ToolOutcome.ok("${file.absolutePath}（空文件，0 B）")
             val slice = lines.drop(offset - 1).take(limit)
             if (slice.isEmpty()) return ToolOutcome.fail("第 $offset 行之后没有内容（共 ${lines.size} 行）")
             val numbered = slice.mapIndexed { i, line -> "${offset + i}\t$line" }.joinToString("\n")
@@ -114,7 +162,7 @@ object BuiltinTools {
                     PrettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), element) + "\n"
                 else -> args.text("content").orEmpty()
             }
-            val file = Workspace.resolve(path)
+            val file = Workspace.resolve(path, ctx.workspace)
             if (file.isDirectory) return ToolOutcome.fail("${Workspace.relative(file)} 是一个目录，不能当文件写")
             return runCatching {
                 /*
@@ -125,13 +173,15 @@ object BuiltinTools {
                  */
                 val before = withContext(Dispatchers.IO) {
                     if (file.isFile && file.length() <= 2 * 1024 * 1024) {
-                        runCatching { file.readText() }.getOrNull()
+                        runCatching { TextEdits.readUtf8(file) }.getOrNull()
                     } else {
                         null
                     }
                 }
-                withContext(Dispatchers.IO) { TextEdits.writeVerified(file, content) }
-                val lines = content.count { it == '\n' } + 1
+                val receipt = withContext(Dispatchers.IO) {
+                    check(ctx.isActive()) { WorkspaceSelection.Changed }
+                    TextEdits.writeVerified(file, content, expectedBefore = before)
+                }
                 val diff = if (before == null) {
                     // 新建文件：全部是新增行，界面上显示成绿油油一片是对的
                     content.lines().map { DiffLine(DiffLine.Kind.ADD, it) }
@@ -139,11 +189,15 @@ object BuiltinTools {
                     Diffs.compute(before, content)
                 }
                 ToolOutcome.ok(
-                    "已写入 ${Workspace.relative(file)}（$lines 行，${content.length} 字符，已回读校验）",
+                    (if (receipt.changed) "已写入 " else "内容已一致，未重复写入 ") + receipt.describe(file),
                     diff,
                     artifacts = listOf(file.absolutePath),
+                    keepSnapshot = receipt.changed,
                 )
-            }.getOrElse { ToolOutcome.fail("写入失败：${it.message}") }
+            }.getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                ToolOutcome.fail("写入失败：${it.message}")
+            }
         }
     }
 
@@ -173,9 +227,9 @@ object BuiltinTools {
             // new 缺失不等于「删掉这段」：那多半是参数被截断了。要删除请显式传空字符串
             val new = args.text("new")
                 ?: return ToolOutcome.fail("缺少 new。要把这段原文删掉就传空字符串。")
-            val file = Workspace.resolve(path)
+            val file = Workspace.resolve(path, ctx.workspace)
             if (!file.isFile) return ToolOutcome.fail("文件不存在：${Workspace.relative(file)}")
-            return editFile(file, listOf(EditHunk(old, new, all = false)))
+            return editFile(file, listOf(EditHunk(old, new, all = false)), ctx)
         }
     }
 
@@ -187,7 +241,7 @@ object BuiltinTools {
      *
      * 读用严格的 UTF-8 解码、写完回读校验，理由都在 [TextEdits] 里。
      */
-    private suspend fun editFile(file: File, hunks: List<EditHunk>): ToolOutcome {
+    private suspend fun editFile(file: File, hunks: List<EditHunk>, ctx: ToolContext): ToolOutcome {
         val relative = Workspace.relative(file)
         if (file.length() > 4L * 1024 * 1024) return ToolOutcome.fail("文件过大（超过 4 MB），请用 run_shell 处理")
         val before = try {
@@ -226,17 +280,21 @@ object BuiltinTools {
             return ToolOutcome.fail("替换前后内容完全一样（old 与 new 相同？），**文件没有被修改**。")
         }
         return try {
-            withContext(Dispatchers.IO) { TextEdits.writeVerified(file, text) }
+            val receipt = withContext(Dispatchers.IO) {
+                check(ctx.isActive()) { WorkspaceSelection.Changed }
+                TextEdits.writeVerified(file, text, expectedBefore = before)
+            }
             ToolOutcome.ok(
                 buildString {
-                    append("已修改 ").append(relative)
+                    append("已修改 ").append(receipt.describe(file))
                     if (hunks.size > 1 || replaced > 1) append("（").append(replaced).append(" 处）")
-                    append("，已回读校验。")
                     if (loose) append("（你给的 old 与文件在行尾空白或换行符上有出入，已按忽略这些差异匹配。）")
                 },
                 Diffs.compute(before, text),
                 artifacts = listOf(file.absolutePath),
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             ToolOutcome.fail("写入失败：${e.message}")
         }
@@ -258,17 +316,17 @@ object BuiltinTools {
         }
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
-            val dir = Workspace.resolve(args.str("path") ?: ".")
+            val dir = Workspace.resolve(args.str("path") ?: ".", ctx.workspace)
             if (!dir.exists()) return ToolOutcome.fail("目录不存在：${Workspace.relative(dir)}")
             if (!dir.isDirectory) return ToolOutcome.fail("这是文件，请用 read_file")
             val entries = withContext(Dispatchers.IO) { dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name })) }
-                .orEmpty()
-            if (entries.isEmpty()) return ToolOutcome.ok("（空目录）")
+                ?: return ToolOutcome.fail("无法列出目录，请检查读取权限：${dir.absolutePath}")
+            if (entries.isEmpty()) return ToolOutcome.ok("${dir.absolutePath}/（空目录）")
             val text = entries.take(300).joinToString("\n") { file ->
                 val size = if (file.isDirectory) "" else "  ${file.length()}B"
                 (if (file.isDirectory) "${file.name}/" else file.name) + size
             }
-            return ToolOutcome.ok("${Workspace.relative(dir)}/\n$text")
+            return ToolOutcome.ok("${dir.absolutePath}/\n$text")
         }
     }
 
@@ -322,7 +380,7 @@ object BuiltinTools {
             val op = args.str("op")?.trim()?.lowercase() ?: return ToolOutcome.fail("缺少 op")
             val rawPath = args.str("path") ?: return ToolOutcome.fail("缺少 path")
             val source = try {
-                Workspace.resolve(rawPath)
+                Workspace.resolve(rawPath, ctx.workspace)
             } catch (error: SecurityException) {
                 return ToolOutcome.fail(error.message ?: "路径越界")
             }
@@ -342,6 +400,7 @@ object BuiltinTools {
                 return ToolOutcome.fail("源路径不存在：${Workspace.relative(source)}")
             }
 
+            if (source == ctx.workspace.canonicalFile) return ToolOutcome.fail("不能删除、移动或复制工作区根目录")
             if (op == "delete") {
                 val recursive = args.bool("recursive") == true
                 if (source.isDirectory) {
@@ -351,7 +410,7 @@ object BuiltinTools {
                                 "只是想清空里面的东西，先 list_dir 看清再决定。",
                         )
                     }
-                    val count = withContext(Dispatchers.IO) { source.walkTopDown().count() }
+                    val count = withContext(Dispatchers.IO) { checkedTreeSize(source) }
                     val ok = withContext(Dispatchers.IO) { source.deleteRecursively() }
                     return if (ok) {
                         ToolOutcome.ok(
@@ -377,16 +436,16 @@ object BuiltinTools {
 
             val rawTo = args.str("to") ?: return ToolOutcome.fail("$op 需要 to 参数")
             val named = try {
-                Workspace.resolve(rawTo)
+                Workspace.resolve(rawTo, ctx.workspace)
             } catch (error: SecurityException) {
                 return ToolOutcome.fail(error.message ?: "目标路径越界")
             }
             // to 指向一个已存在的目录 = "放进这个目录"，否则当成"就叫这个名字"
-            val target = if (named.isDirectory) File(named, source.name) else named
+            val target = if (named.isDirectory) Workspace.resolve(File(named, source.name).path, ctx.workspace) else named
             if (target.exists() && target.canonicalPath == source.canonicalPath) {
                 return ToolOutcome.fail("源和目标是同一个路径：${Workspace.relative(source)}")
             }
-            if (target.exists() && !target.isDirectory) {
+            if (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath())) {
                 return ToolOutcome.fail(
                     "目标已存在：${Workspace.relative(target)}。改名/覆盖前先确认 —— " +
                         "要替换它请先 delete，或用别的文件名。",
@@ -402,6 +461,7 @@ object BuiltinTools {
                     target.parentFile?.mkdirs()
                     if (op == "copy") {
                         if (source.isDirectory) {
+                            checkedTreeSize(source)
                             source.copyRecursively(target, overwrite = false)
                         } else {
                             source.copyTo(target, overwrite = false)
@@ -412,6 +472,7 @@ object BuiltinTools {
                         if (source.renameTo(target)) {
                             true
                         } else if (source.isDirectory) {
+                            checkedTreeSize(source)
                             source.copyRecursively(target, overwrite = false) && source.deleteRecursively()
                         } else {
                             source.copyTo(target, overwrite = false)
@@ -435,6 +496,13 @@ object BuiltinTools {
                 ToolOutcome.ok("已复制：$label → $dest" + if (source.isDirectory) "（整目录）" else "")
             }
         }
+
+        /** Kotlin 的递归复制/删除会跟随目录软链，不能让它跨出选定目录。 */
+        private fun checkedTreeSize(source: File): Int = source.walkTopDown().onFail { _, error ->
+            throw error
+        }.onEach {
+            check(!java.nio.file.Files.isSymbolicLink(it.toPath())) { "目录里含有符号链接，未执行递归操作：${it.path}" }
+        }.count()
     }
 
     // ── shell ────────────────────────────────────────────────
@@ -484,7 +552,9 @@ object BuiltinTools {
                 exitCode = result.exitCode,
                 timedOut = result.timedOut,
             )
-            return ToolOutcome.ok(result.asToolOutput())
+            return if (result.timedOut || result.exitCode != 0) {
+                ToolOutcome.fail(result.asToolOutput())
+            } else ToolOutcome.ok(result.asToolOutput())
         }
     }
 
@@ -618,9 +688,9 @@ object BuiltinTools {
                 EditHunk(old, new, obj.bool("all") == true)
             }
 
-            val file = Workspace.resolve(path)
+            val file = Workspace.resolve(path, ctx.workspace)
             if (!file.isFile) return ToolOutcome.fail("文件不存在：${Workspace.relative(file)}")
-            return editFile(file, hunks)
+            return editFile(file, hunks, ctx)
         }
     }
 
@@ -650,7 +720,7 @@ object BuiltinTools {
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
             val pattern = args.str("pattern") ?: return ToolOutcome.fail("缺少 pattern")
-            val root = Workspace.resolve(args.str("path") ?: ".")
+            val root = Workspace.resolve(args.str("path") ?: ".", ctx.workspace)
             if (!root.exists()) return ToolOutcome.fail("目录不存在：${Workspace.relative(root)}")
             val result = try {
                 FileSearch.grep(
@@ -708,7 +778,7 @@ object BuiltinTools {
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolOutcome {
             val pattern = args.str("pattern") ?: return ToolOutcome.fail("缺少 pattern")
-            val root = Workspace.resolve(args.str("path") ?: ".")
+            val root = Workspace.resolve(args.str("path") ?: ".", ctx.workspace)
             if (!root.exists()) return ToolOutcome.fail("目录不存在：${Workspace.relative(root)}")
             val files = try {
                 FileSearch.find(root, pattern, (args.int("max") ?: 300).coerceIn(1, 2000))

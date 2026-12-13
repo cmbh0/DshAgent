@@ -26,6 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.simplechat.app.R
 import com.simplechat.app.agent.Workspace
 import com.simplechat.app.agent.WorkspaceKind
+import com.simplechat.app.agent.WorkspaceSelection
 import com.simplechat.app.data.Res
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.IconCircleButton
@@ -67,9 +71,14 @@ fun WorkspacePickerScreen(
     onPickDevice: () -> Unit,
     onPickCloud: () -> Unit,
     onPickedInternal: () -> Unit,
+    conversationId: String? = null,
 ) {
     val colors = LocalChatColors.current
     val current by Workspace.current.collectAsState()
+    val bindings by com.simplechat.app.agent.CloudEnvs.binding.collectAsState()
+    val pending by com.simplechat.app.agent.CloudEnvs.pending.collectAsState()
+    val cloud = remember(bindings, pending, conversationId) { WorkspaceSelection.activeCloud(conversationId) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -125,14 +134,15 @@ fun WorkspacePickerScreen(
                 title = Res.get(R.string.workspace_pick_internal),
                 description = Res.get(R.string.workspace_pick_internal_desc),
                 onClick = {
-                    Workspace.bind(
+                    WorkspaceSelection.bind(
+                        conversationId,
                         Workspace.internalPath(),
                         WorkspaceKind.INTERNAL,
                         Res.get(R.string.workspace_pick_internal),
-                    )
-                    onPickedInternal()
+                    ).onSuccess { onPickedInternal() }.onFailure { error = it.message }
                 },
             )
+            error?.let { Text(it, color = colors.danger) }
             Spacer(Modifier.size(10.dp))
             PickerCard(
                 icon = AppIcons.Folder,
@@ -159,12 +169,12 @@ fun WorkspacePickerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    val plain = current.kind == WorkspaceKind.NONE
+                    val plain = cloud == null && current.kind == WorkspaceKind.NONE
                     Text(
                         text = if (plain) {
                             Res.get(R.string.workspace_pick_plain)
                         } else {
-                            Res.get(R.string.workspace_pick_current, current.label)
+                            Res.get(R.string.workspace_pick_current, cloud?.name ?: current.label)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.placeholder,
@@ -174,7 +184,7 @@ fun WorkspacePickerScreen(
                     // 未设置时不显示路径：那个路径是内部实现，不是用户选过的东西
                     if (!plain) {
                         Text(
-                            text = current.path,
+                            text = cloud?.hostLabel ?: current.path,
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.placeholder,
                             maxLines = 1,

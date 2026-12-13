@@ -95,6 +95,7 @@ import com.simplechat.app.net.ApiStyle
 import com.simplechat.app.ui.common.ReadAloudEnabled
 import com.simplechat.app.ui.common.SoftShape
 import com.simplechat.app.agent.ApprovalMode
+import com.simplechat.app.agent.WorkspaceSelection
 import com.simplechat.app.ui.common.AppConfirmDialog
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.AppShadow
@@ -267,13 +268,11 @@ fun ChatScreen(
      * chip 必须把它算进来，否则选完还是显示"工作区" —— 用户会以为没选上。
      */
     val pendingCloud by com.simplechat.app.agent.CloudEnvs.pending.collectAsStateWithLifecycle()
-    val cloudLabel = remember(cloudBinding, pendingCloud, vm.currentConversationId) {
-        com.simplechat.app.agent.CloudEnvs.envOf(vm.currentConversationId)?.name
-            ?: com.simplechat.app.agent.CloudEnvs.pendingEnv()?.name
+    val activeCloud = remember(cloudBinding, pendingCloud, vm.currentConversationId) {
+        WorkspaceSelection.activeCloud(vm.currentConversationId)
     }
-    val boundCloudId = remember(cloudBinding, pendingCloud, vm.currentConversationId) {
-        vm.currentConversationId?.let { cloudBinding[it] } ?: pendingCloud
-    }
+    val cloudLabel = activeCloud?.name
+    val boundCloudId = activeCloud?.id
     /*
      * 顶栏标题下面那行灰字：这段对话**在哪干活**。
      *
@@ -663,8 +662,7 @@ fun ChatScreen(
             attachError = Res.get(R.string.workspace_no_permission)
             return@rememberLauncherForActivityResult
         }
-        com.simplechat.app.agent.Workspace
-            .bind(path, com.simplechat.app.agent.WorkspaceKind.DEVICE)
+        WorkspaceSelection.bind(vm.currentConversationId, path, com.simplechat.app.agent.WorkspaceKind.DEVICE)
             .onFailure { attachError = it.message }
     }
 
@@ -1899,17 +1897,11 @@ fun ChatScreen(
                             cloudEnvs = cloudEnvs,
                             boundCloudId = boundCloudId,
                             onPickInternal = { name ->
-                                com.simplechat.app.agent.Workspace
-                                    .bindInternal(name)
+                                WorkspaceSelection.bindInternal(vm.currentConversationId, name)
                                     .onFailure { attachError = it.message }
                             },
                             onPickNone = {
-                                com.simplechat.app.agent.Workspace.unbind()
-                                // 云端也算"绑了东西"：切回不绑定要一起清，否则 chip 还挂着云环境
-                                vm.currentConversationId?.let {
-                                    com.simplechat.app.agent.CloudEnvs.unbind(it)
-                                }
-                                com.simplechat.app.agent.CloudEnvs.setPending(null)
+                                WorkspaceSelection.unbind(vm.currentConversationId)
                             },
                             onPickDevice = {
                                 workspaceTreePicker.launch(
@@ -1936,12 +1928,7 @@ fun ChatScreen(
                                 onOpenCloud()
                             },
                             onClearCloud = {
-                                val id = vm.currentConversationId
-                                if (id == null) {
-                                    com.simplechat.app.agent.CloudEnvs.setPending(null)
-                                } else {
-                                    com.simplechat.app.agent.CloudEnvs.unbind(id)
-                                }
+                                WorkspaceSelection.clearCloud(vm.currentConversationId)
                             },
                             onPicked = closeWorkspacePanel,
                         )

@@ -119,6 +119,7 @@ data class ToolCallUi(
  */
 fun toolDisplayName(name: String): String = when {
     name == "read_file" -> Res.get(R.string.tool_read_file)
+    name == "file_info" -> Res.get(R.string.tool_file_info)
     name == "write_file" -> Res.get(R.string.tool_write_file)
     name == "edit_file" -> Res.get(R.string.tool_edit_file)
     name == "list_dir" -> Res.get(R.string.tool_list_dir)
@@ -171,7 +172,7 @@ fun activityLabel(name: String, argsJson: String): String {
         "screen_launch" -> "正在打开应用"
         "screen_wait" -> "正在等界面刷新"
         "run_shell" -> "正在执行命令"
-        "read_file", "list_dir" -> "正在读文件"
+        "read_file", "list_dir", "file_info" -> "正在读文件"
         "file_ops" -> when (str("op").orEmpty()) {
             "mkdir" -> "正在建目录"
             "move" -> "正在移动文件"

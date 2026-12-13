@@ -6,6 +6,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.nio.file.Files
+import java.security.MessageDigest
 
 /**
  * 「把文件里的一段原文换成新文本」背后的那部分逻辑。
@@ -213,33 +215,68 @@ internal object TextEdits {
         "$relative 不是 UTF-8 编码的文本（可能是 GBK，或者是二进制文件）。文件工具只能安全地改 UTF-8 文本，" +
             "硬改会把原内容弄坏。需要处理的话用 python 工具按原编码读写。"
 
-    /**
-     * 写入并回读校验。
-     *
-     * 写完立刻把文件读回来和要写的内容比一遍，对不上就抛。看起来多余，但
-     * 「工具说写好了、文件其实没变」是用户最难自己发现的一类问题（共享存储被
-     * 别的进程占着、空间满了只写进去一半…），多读一次的代价远小于它。
-     */
-    @Throws(IOException::class)
-    fun writeVerified(file: File, text: String) {
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        file.parentFile?.let { parent ->
-            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-                throw IOException("无法创建目录 ${parent.path}")
+    data class Receipt(val size: Int, val sha256: String, val changed: Boolean) {
+        fun describe(file: File) = "${file.absolutePath}（$size B，已回读校验，SHA-256: $sha256）"
+    }
+
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+    fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                digest.update(chunk, 0, n)
             }
         }
-        FileOutputStream(file).use { output ->
-            output.write(bytes)
-            output.flush()
-            runCatching { output.fd.sync() }
+        return digest.digest().hex()
+    }
+
+    /** 同目录暂存、校验、改名，最后按原路径回读。磁盘写满不能先把原文件截成空文件。 */
+    @Throws(IOException::class)
+    fun writeVerified(file: File, text: String, expectedBefore: String? = null): Receipt =
+        writeVerified(file, text.encodeToByteArray(throwOnInvalidSequence = true), expectedBefore)
+
+    fun writeVerified(file: File, bytes: ByteArray, expectedBefore: String? = null): Receipt {
+        val parent = file.absoluteFile.parentFile ?: throw IOException("无效的文件路径：${file.path}")
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("无法创建目录 ${parent.path}")
         }
-        val written = runCatching { file.readBytes() }.getOrElse {
-            throw IOException("写入后读不回来：${it.message}")
+        if (Files.isSymbolicLink(file.toPath()) || (file.exists() && !file.isFile)) {
+            throw IOException("不是可写的普通文件：${file.path}")
         }
-        if (!written.contentEquals(bytes)) {
-            throw IOException(
-                "写入后校验不一致：应为 ${bytes.size} 字节，磁盘上是 ${written.size} 字节。文件可能被别的程序占用，或存储空间不足。",
-            )
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
+        fun checkOriginal() {
+            if (expectedBefore != null && (!file.isFile || readUtf8(file) != expectedBefore)) {
+                throw IOException("读取后文件已被其它操作修改，本次没有写入，请重新读取：${file.path}")
+            }
         }
+        checkOriginal()
+        if (file.isFile && file.length() == bytes.size.toLong() && sha256(file) == hash) {
+            return Receipt(bytes.size, hash, changed = false)
+        }
+        if (file.exists() && !file.canWrite()) throw IOException("文件只读：${file.path}")
+        val temp = File.createTempFile(".dsha-write-", ".tmp", parent)
+        try {
+            FileOutputStream(temp).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            if (sha256(temp) != hash) throw IOException("暂存文件校验失败，未替换原文件：${file.path}")
+            // 私有目录里的脚本要保留执行位；共享存储可能不支持 POSIX 权限。
+            if (file.isFile) runCatching {
+                Files.setPosixFilePermissions(temp.toPath(), Files.getPosixFilePermissions(file.toPath()))
+            }
+            checkOriginal()
+            if (!temp.renameTo(file)) throw IOException("无法替换目标文件，请检查目录权限：${file.path}")
+        } finally {
+            temp.delete()
+        }
+        if (!file.isFile || file.length() != bytes.size.toLong() || sha256(file) != hash) {
+            throw IOException("写入后回读校验不一致，请检查磁盘或其它程序是否正在修改：${file.path}")
+        }
+        return Receipt(bytes.size, hash, changed = true)
     }
 }
