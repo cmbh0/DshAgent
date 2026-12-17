@@ -105,16 +105,14 @@ class TerminalSession(
         _lines.value = _lines.value + TerminalLine(text, TerminalLine.Kind.INFO)
     }
 
-    /**
-     * 中断当前命令。
-     *
-     * 做不到真正的 SIGINT（子进程不是 tty 会话），但把界面从 busy 里放出来、
-     * 并在输出里留一行说明，比"点了没反应"好 —— 用户至少知道该等它自己超时。
-     */
+    private var running: kotlinx.coroutines.Job? = null
+
     fun abort() {
-        if (!_busy.value) return
-        _busy.value = false
-        appendInfo("（已请求中断；正在运行的子进程会在超时后回收）")
+        val job = running ?: return
+        if (job.isActive) {
+            job.cancel()
+            appendInfo("（已请求中断）")
+        }
     }
 
     fun clear() {
@@ -148,7 +146,7 @@ class TerminalSession(
 
     suspend fun submit(raw: String) {
         // 只读会话不接受输入：它是记录，不是 shell
-        if (readOnly) return
+        if (readOnly || _busy.value) return
         val command = raw.trim()
         if (command.isEmpty()) return
         history += command
@@ -162,8 +160,9 @@ class TerminalSession(
         }
 
         // `cd` 只能自己处理：子进程里的 chdir 不会影响下一次启动的进程
-        if (command == "cd" || command.startsWith("cd ")) {
-            val target = command.removePrefix("cd").trim().ifBlank { "~" }
+        if ((command == "cd" || command.startsWith("cd ")) &&
+            command.none { it in ";&|<>\n" }) {
+            val target = command.removePrefix("cd").trim().removeSurrounding("\"").removeSurrounding("'").ifBlank { "~" }
             val next = when {
                 // `~` 是工作区根，不是 $HOME：这个终端是「在工作区里干活」的，回家就该回到那儿
                 target == "~" -> Workspace.rootOrNull() ?: _cwd.value
@@ -181,6 +180,7 @@ class TerminalSession(
             return
         }
 
+        running = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         _busy.value = true
         try {
             val result = Shell.run(command, _cwd.value, CommandTimeoutSeconds)
@@ -198,8 +198,14 @@ class TerminalSession(
                     add(TerminalLine("（输出过长，已截断）", TerminalLine.Kind.INFO))
                 }
             }
-            _lines.value = _lines.value + additions
+            _lines.value = (_lines.value + additions).takeLast(MaxLines)
+            if (!result.timedOut && result.exitCode != 0) appendInfo("退出码 ${result.exitCode}")
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            appendInfo(error.message ?: "命令执行失败")
         } finally {
+            running = null
             _busy.value = false
         }
     }

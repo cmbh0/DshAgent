@@ -102,32 +102,53 @@ internal class CompactionPlan private constructor(
                 else -> return result
             }
         }
-        val summary = if (partials.size == 1) {
-            partials.single()
-        } else {
-            val merge = SummaryPrompt(
-                system = ContextSummary.mergePrompt(previous, partials.size, options.rules, english, options.sections),
-                body = emptyList(),
-                instruction = ContextSummary.mergeUserMessage(partials, english),
-                maxOutput = prompts.first().maxOutput,
-            )
-            when (val result = checked(merge)) {
-                is SummaryResult.Ok -> result.text.trim()
-                else -> return result
+        fun merge(parts: List<String>, prior: String?) = SummaryPrompt(
+            system = ContextSummary.mergePrompt(prior, parts.size, options.rules, english, options.sections),
+            body = emptyList(),
+            instruction = ContextSummary.mergeUserMessage(parts, english),
+            maxOutput = prompts.first().maxOutput,
+        )
+        // Reduce contiguous ranges in chronological order. Only the root sees the old recap.
+        var layer: List<String> = partials
+        while (layer.size > 1) {
+            val next = mutableListOf<String>()
+            var start = 0
+            while (start < layer.size) {
+                val end = withContext(Dispatchers.Default) {
+                    var limit = start + 1
+                    while (limit < layer.size && limit - start < 8) {
+                        val prior = if (start == 0 && limit + 1 == layer.size) previous else null
+                        if (merge(layer.subList(start, limit + 1), prior).estimatedInput > inputBudget) break
+                        limit++
+                    }
+                    limit
+                }
+                if (end == start + 1) {
+                    next += layer[start]
+                } else {
+                    val prior = if (start == 0 && end == layer.size) previous else null
+                    when (val result = checked(merge(layer.subList(start, end), prior))) {
+                        is SummaryResult.Ok -> next += result.text.trim()
+                        else -> return result
+                    }
+                }
+                start = end
             }
+            if (next.size >= layer.size) return SummaryResult.TooLong
+            layer = next
         }
+        val summary = layer.single()
         return withContext(Dispatchers.Default) {
             if (TokenEstimate.of(summary) > inputBudget) return@withContext SummaryResult.TooLong
             if (!options.reviewEnabled) return@withContext SummaryResult.Ok(summary)
             val review = ContextSummary.dialogueReview(covered, english, options.reviewTitle)
             // 回顾是可选的补充，不应让较小窗口连摘要本身都装不下。
             val full = "$summary\n\n$review"
-            SummaryResult.Ok(if (TokenEstimate.of(full) > inputBudget) summary else full)
+            SummaryResult.Ok(if (TokenEstimate.of(full) > inputBudget / 2) summary else full)
         }
     }
 
     companion object {
-        private const val MaxChunks = 8
         private const val PreferredChunkSize = 90_000
 
         fun prepare(
@@ -162,47 +183,55 @@ internal class CompactionPlan private constructor(
                 ContextSummary.chunkPrompt(index, total, options.rules, english, options.sections)
             fun emptyCost(prompt: String) = SummaryPrompt(prompt, emptyList(), instruction, output).estimatedInput
             val singleLimit = budget - emptyCost(singleSystem)
-            val chunkLimit = if (options.chunked) budget - emptyCost(chunkSystem(MaxChunks, MaxChunks))
+            val chunkLimit = if (options.chunked) budget - emptyCost(chunkSystem(Int.MAX_VALUE, Int.MAX_VALUE))
                 else singleLimit
 
-            // 每一段只在新的 user 之前切。若某一轮连单段都放不下，不跨过它继续覆盖。
             val chunks = mutableListOf<List<UiMessage>>()
             val current = mutableListOf<UiMessage>()
             var occupied = 0
-            var start = 0
-            while (start < candidates.size) {
-                var end = start + 1
+            var coveredCount = 0
+            fun flush() {
+                if (current.isNotEmpty()) chunks += current.toList()
+                current.clear()
+                occupied = 0
+            }
+            val limit = minOf(singleLimit, chunkLimit, if (options.chunked) PreferredChunkSize else Int.MAX_VALUE)
+            if (limit < 64) return CompactionPreparation.TooLong
+            while (coveredCount < candidates.size) {
+                var end = coveredCount + 1
                 while (end < candidates.size && candidates[end].role != MessageRole.USER) end++
-                val turn = (start until end).map { index ->
+                val turn = (coveredCount until end).map { index ->
                     val message = candidates[index]
                     UiMessage(message.id, message.role, "#${index + 1}: ${summaryText(message)}")
                 }
                 val cost = turn.sumOf { TokenEstimate.of(it.content) + 8 }
-                val limit = if (chunks.isEmpty()) minOf(singleLimit, chunkLimit) else chunkLimit
-                val target = if (options.chunked) minOf(limit, PreferredChunkSize) else limit
-                if (current.isNotEmpty() && occupied + cost > target) {
-                    chunks += current.toList()
-                    current.clear()
-                    occupied = 0
-                    if (!options.chunked || chunks.size == MaxChunks) break
+                if (occupied + cost > limit) {
+                    if (!options.chunked) break
+                    flush()
                 }
-                if (cost > chunkLimit || (chunks.isEmpty() && cost > singleLimit)) {
-                    // 第一轮可能只能使用无需“第 N 段”说明的单次请求。
-                    if (chunks.isEmpty() && current.isEmpty() && cost <= singleLimit) chunks += turn
-                    break
+                if (cost <= limit) {
+                    current += turn
+                    occupied += cost
+                } else {
+                    // Keep the original role as data even when a single answer spans many requests.
+                    for (message in turn) {
+                        val prefix = "[${message.role.name}] "
+                        val room = limit - TokenEstimate.of(prefix) - 12
+                        for (part in splitForSummary(message.content, room)) {
+                            chunks += listOf(UiMessage(message.id, MessageRole.USER, prefix + part))
+                        }
+                    }
                 }
-                current += turn
-                occupied += cost
-                start = end
+                coveredCount = end
             }
-            if (current.isNotEmpty()) chunks += current
+            flush()
             if (chunks.isEmpty()) return CompactionPreparation.TooLong
             val prompts = chunks.mapIndexed { index, body ->
                 val prompt = if (chunks.size == 1) singleSystem else chunkSystem(index + 1, chunks.size)
                 SummaryPrompt(prompt, body, instruction, output)
             }
             return CompactionPlan(
-                covered = candidates.take(chunks.sumOf { it.size }),
+                covered = candidates.take(coveredCount),
                 prompts = prompts,
                 previous = active?.summary,
                 options = options,
@@ -210,5 +239,29 @@ internal class CompactionPlan private constructor(
                 inputBudget = budget,
             )
         }
+    }
+}
+
+
+// Prefer paragraph and sentence boundaries, never discard delimiters or split a surrogate pair.
+internal fun splitForSummary(text: String, budget: Int): Sequence<String> = sequence {
+    require(budget >= 4)
+    var start = 0
+    while (start < text.length) {
+        var low = start + 1
+        var high = minOf(text.length, start + 4 * budget)
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (TokenEstimate.of(text.substring(start, mid)) <= budget) low = mid else high = mid - 1
+        }
+        var end = low
+        if (end < text.length) {
+            val boundary = (end - 1 downTo start + (end - start) * 3 / 4)
+                .firstOrNull { text[it] in "\n。！？.?! " }
+            if (boundary != null) end = boundary + 1
+            if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+        }
+        yield(text.substring(start, end))
+        start = end
     }
 }

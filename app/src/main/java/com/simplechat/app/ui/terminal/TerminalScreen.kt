@@ -62,7 +62,6 @@ import com.simplechat.app.terminal.TerminalSessions
 import com.simplechat.app.ui.common.AppIcons
 import com.simplechat.app.ui.common.IconCircleButton
 import com.simplechat.app.ui.theme.LocalChatColors
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /* 黑底终端的固定配色：不跟主题走，保证任何主题下对比度都够。 */
@@ -102,7 +101,6 @@ fun TerminalScreen(onBack: () -> Unit) {
     val busy by session.busy.collectAsState()
     val listState = rememberLazyListState()
     var input by remember(entry?.id) { mutableStateOf("") }
-    var runJob by remember(entry?.id) { mutableStateOf<Job?>(null) }
     /*
      * 终端字号：**双指捏合缩放**，与 Operit 的终端一致。
      *
@@ -112,14 +110,14 @@ fun TerminalScreen(onBack: () -> Unit) {
      */
     var fontSize by remember { mutableStateOf(11.5f) }
 
-    LaunchedEffect(lines.size) {
+    LaunchedEffect(session, lines.lastOrNull(), lines.size) {
         if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
     }
 
     fun submit(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank() || session.busy.value) return
         input = ""
-        runJob = scope.launch { session.submit(text) }
+        scope.launch { session.submit(text) }
     }
 
     Column(
@@ -311,7 +309,6 @@ fun TerminalScreen(onBack: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TerminalKey("Ctrl-C") {
-                runJob?.cancel()
                 session.abort()
             }
             TerminalKey("↑") { session.historyUp()?.let { input = it } }

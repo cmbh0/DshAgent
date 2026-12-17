@@ -25,6 +25,8 @@ data class CompactionSettings(
     val sections: Map<String, SummarySection> = emptyMap(),
     val reviewEnabled: Boolean = true,
     val reviewTitle: String = "",
+    val embeddingProfileId: String = "",
+    val embeddingModel: String = "",
     val chunked: Boolean = true,
 ) {
     fun effectiveWindow(base: Int): Int = if (maxWindowEnabled) maxWindowTokens else base

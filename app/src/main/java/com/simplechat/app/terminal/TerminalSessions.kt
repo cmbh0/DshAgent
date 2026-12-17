@@ -147,6 +147,7 @@ object TerminalSessions {
         if (id == AiId) return
         val index = _list.value.indexOfFirst { it.id == id }
         if (index < 0) return
+        _list.value[index].session.abort()
         val next = _list.value.toMutableList().also { it.removeAt(index) }
         _list.value = next
         if (_activeId.value == id) {

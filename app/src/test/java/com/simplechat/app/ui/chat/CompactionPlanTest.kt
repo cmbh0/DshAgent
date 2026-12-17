@@ -143,24 +143,28 @@ class CompactionPlanTest {
     }
 
     @Test
-    fun tooLargeTurnStopsAtThePreviousAnswerAndDoesNotSkipTheBeginning() {
+    fun oversizedTurnKeepsAllPiecesAndTheFinalAnchor() {
         val attachment = Attachment(Attachment.Kind.TEXT, "big", data = "x".repeat(20_000))
         val huge = turn(2).first().copy(content = "", attachments = listOf(attachment))
         val rest = listOf(huge, turn(2).last()) + turn(3)
-        assertEquals(CompactionPreparation.TooLong, plan(rest, window = 4096))
-        val path = turn(1) + rest
-        val plan = plan(path, window = 4096) as CompactionPlan
-        assertEquals("a1", plan.throughId)
-        assertEquals(rest, orderedOutgoingMessages(path, summary(plan.throughId)))
+        val plan = plan(turn(1) + rest, window = 4096) as CompactionPlan
+        assertEquals("a3", plan.throughId)
+        assertTrue(plan.prompts.all { it.estimatedInput + it.maxOutput <= 4096 })
+        assertTrue(plan.prompts.flatMap { it.body }.joinToString("") {
+            it.content.removePrefix("[USER] ")
+        }.contains("x".repeat(20_000)))
+        val text = "段落🌍。文本".repeat(500)
+        val parts = splitForSummary(text, 31).toList()
+        assertEquals(text, parts.joinToString(""))
+        assertTrue(parts.none { it.last().isHighSurrogate() })
     }
 
     @Test
-    fun chunkCapLimitsCallsEvenWithUnevenPackingAndFailedChunksNeverMerge() = runBlocking {
+    fun multiLevelMergeCoversHistoryAndAbortsOnFailure() = runBlocking {
         val history = (1..20).flatMap { turn(it, "z".repeat(5_000)) }
         val plan = plan(history, window = 4096) as CompactionPlan
-        assertEquals(8, plan.prompts.size)
-        assertEquals(history.take(plan.covered.size), plan.covered)
-        assertTrue(plan.covered.size < history.size)
+        assertTrue(plan.prompts.size > 8)
+        assertEquals(history, plan.covered)
         var requests = 0
         val result = plan.execute {
             requests++
@@ -170,11 +174,11 @@ class CompactionPlanTest {
         assertEquals(SummaryResult.Failed("network"), result)
         assertTrue(plan.execute { SummaryResult.Ok(" ") } is SummaryResult.Failed)
         var oversizedMergeRequests = 0
-        assertEquals(SummaryResult.TooLong, plan.execute { prompt ->
+        assertTrue(plan.execute { prompt ->
             if (prompt.body.isEmpty()) oversizedMergeRequests++
             SummaryResult.Ok("x".repeat(2_000))
-        })
-        assertEquals(0, oversizedMergeRequests)
+        } is SummaryResult.Ok)
+        assertTrue(oversizedMergeRequests > 1)
     }
 
     @Test

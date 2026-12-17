@@ -73,6 +73,22 @@ internal fun CompactionPage(
     }
     SettingsHint(stringResource(R.string.tuning_window_hint), Modifier.padding(vertical = 8.dp))
 
+    SettingsSectionLabel(stringResource(R.string.vector_title))
+    SettingsCard {
+        SummaryText(stringResource(R.string.vector_model), options.embeddingModel, "text-embedding-3-small") { model ->
+            onEdit { it.copy(embeddingModel = model.trim()) }
+        }
+        stored.profiles.forEach { profile ->
+            SummarySwitch(
+                profile.name.ifBlank { profile.baseUrl.ifBlank { profile.providerId } },
+                options.embeddingProfileId == profile.id,
+            ) { checked ->
+                onEdit { it.copy(embeddingProfileId = if (checked) profile.id else "") }
+            }
+        }
+    }
+    SettingsHint(stringResource(R.string.vector_notice), Modifier.padding(vertical = 8.dp))
+
     SettingsSectionLabel(stringResource(R.string.tuning_compact_group))
     SettingsCard {
         SummarySwitch(stringResource(R.string.settings_auto_compact), options.enabled) { checked ->

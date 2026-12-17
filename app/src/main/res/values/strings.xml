@@ -1112,7 +1112,11 @@
     <string name="tuning_entry_value">%1$s%% · 每 %2$d 条用户消息</string>
     <string name="tuning_compact_group">上下文压缩</string>
     <string name="tuning_ratio">触发阈值</string>
-    <string name="tuning_compact_hint">发送前检查已完成的轮次。窗口占用达到设定比例，或自上次摘要后用户消息达到设定条数，即在后台整理历史。本轮提问不计入，也不会写进摘要。</string>
+    <string name="vector_title">向量记忆 · 选择一个服务</string>
+    <string name="vector_model">嵌入模型 ID</string>
+    <string name="vector_notice">默认关闭。开启后会把当前问题和本分支已总结的消息正文发送给所选配置的 /embeddings 接口，可能产生费用。只缓存于内存，失败时仍使用摘要。</string>
+    <string name="vector_failed">向量检索失败，本轮使用摘要。</string>
+    <string name="tuning_compact_hint">发送前检查已完成的轮次。达到比例或条数阈值时，先总结再回答。当前问题不写入摘要。</string>
     <string name="tuning_profile">当前配置：%1$s</string>
     <string name="tuning_manual">仅手动压缩</string>
     <string name="tuning_max_window">最大上下文窗口</string>

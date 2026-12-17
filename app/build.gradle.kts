@@ -43,8 +43,8 @@ android {
         applicationId = "com.simplechat.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 90
-        versionName = "2.7.1"
+        versionCode = 91
+        versionName = "2.8.0"
         vectorDrawables { useSupportLibrary = true }
     }
 

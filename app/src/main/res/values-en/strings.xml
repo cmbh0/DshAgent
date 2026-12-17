@@ -1110,7 +1110,11 @@
     <string name="tuning_entry_value">%1$s%% · every %2$d user msgs</string>
     <string name="tuning_compact_group">Compaction</string>
     <string name="tuning_ratio">Trigger threshold</string>
-    <string name="tuning_compact_hint" formatted="false">Before sending, completed turns are summarized in the background if either the window threshold or the user-message count since the last summary is reached. The new question is not counted or summarized.</string>
+    <string name="vector_title">Vector memory · select one provider</string>
+    <string name="vector_model">Embedding model ID</string>
+    <string name="vector_notice">Off by default. Sends the question and summarized message text on this branch to the selected /embeddings endpoint. Charges may apply. Cache is in memory only. If unavailable, the summary is used.</string>
+    <string name="vector_failed">Vector retrieval failed. Using the summary.</string>
+    <string name="tuning_compact_hint">Completed turns are summarized before replying when the usage or count threshold is reached. The current question is excluded.</string>
     <string name="tuning_profile">Active profile: %1$s</string>
     <string name="tuning_manual">Manual only</string>
     <string name="tuning_max_window">Maximum context window</string>
