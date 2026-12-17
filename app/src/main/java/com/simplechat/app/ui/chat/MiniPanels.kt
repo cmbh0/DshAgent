@@ -185,13 +185,16 @@ fun ModelMiniPanel(
             .verticalScroll(rememberScrollState()),
     ) {
 
-        /*
-         * 顶行：当前模型的图标 + 名字，右边两颗按钮 —— **刷新** 和 **加号**。
-         *
-         * 加号取代了原来底部的「选择模型…」和「管理配置」两行文字：
-         * 那两行各占 30dp，把一张本该"扫一眼"的纸片撑成了列表页；
-         * 而且"再加一个模型"是个**动作**，动作就该是角落里的一个符号。
-         */
+        var expanded by remember { mutableStateOf(false) }
+        ReasoningCard(
+            modelName = settings.model.displayName,
+            expanded = expanded,
+            onExpand = { expanded = !expanded },
+            level = settings.reasoningLevel,
+            onLevelChange = { onSettingsChange(settings.copy(reasoningLevel = it)) },
+        )
+        if (!expanded) return@Column
+        MiniDivider()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -246,10 +249,6 @@ fun ModelMiniPanel(
         }
 
         MiniDivider()
-        ReasoningCard(
-            level = settings.reasoningLevel,
-            onLevelChange = { onSettingsChange(settings.copy(reasoningLevel = it)) },
-        )
         if (showFastMode) {
             MiniSwitchRow(
                 label = stringResource(R.string.menu_fast_mode),

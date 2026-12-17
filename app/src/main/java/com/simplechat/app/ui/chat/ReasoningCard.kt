@@ -14,6 +14,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -99,6 +101,9 @@ private fun reasoningHint(level: ReasoningLevel): String = stringResource(
  */
 @Composable
 fun ReasoningCard(
+    modelName: String,
+    expanded: Boolean,
+    onExpand: () -> Unit,
     level: ReasoningLevel,
     onLevelChange: (ReasoningLevel) -> Unit,
     modifier: Modifier = Modifier,
@@ -119,26 +124,9 @@ fun ReasoningCard(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = AppIcons.Brain,
-                contentDescription = null,
-                tint = colors.processText,
-                modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = stringResource(R.string.reasoning_title),
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
-                color = colors.processText,
-                modifier = Modifier.weight(1f),
-            )
-            /*
-             * 档位名：调高从下往上换，调低从上往下换。
-             *
-             * 只做淡入淡出的话，「high → xhigh」是两个长得很像的词原地换了一下，
-             * 看不出动没动；带上方向，眼睛能直接读出「往上走了一格」。
-             */
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Bolt, null, tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.CenterStart).size(17.dp))
             AnimatedContent(
                 targetState = shown,
                 transitionSpec = {
@@ -165,12 +153,25 @@ fun ReasoningCard(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onExpand).heightIn(min = 34.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        ) {
+            Text(
+                modelName.ifBlank { stringResource(R.string.api_model_unset) },
+                color = colors.processText, fontSize = 14.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(if (expanded) AppIcons.ChevronDown else AppIcons.ChevronRight,
+                stringResource(R.string.model_picker_open), tint = colors.placeholder,
+                modifier = Modifier.size(15.dp))
+        }
         EffortTrack(
             stop = stop,
             stops = ReasoningStops.size,
-            valueText = shown.label,
+            valueText = stringResource(R.string.reasoning_chip_desc, shown.label),
             onPreview = { index -> preview = index },
             onCommit = { index ->
                 preview = null
@@ -179,55 +180,17 @@ fun ReasoningCard(
             },
         )
 
-        Spacer(Modifier.height(5.dp))
-
-        // 两端各写一个词：左边是关，右边是最强。中间四格靠上面的档位名说明
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = ReasoningStops.first().label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = colors.placeholder,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = ReasoningStops.last().label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = colors.placeholder,
-            )
+        if (expanded) {
+            Text(reasoningHint(shown), style = MaterialTheme.typography.bodySmall,
+                color = colors.processText, modifier = Modifier.padding(top = 4.dp))
         }
-
-        Spacer(Modifier.height(4.dp))
-
-        // 固定两行高：说明有长有短，不占位的话每换一档卡片都会跳一下
-        Box(modifier = Modifier.heightIn(min = 34.dp)) {
-            AnimatedContent(
-                targetState = shown,
-                transitionSpec = {
-                    (fadeIn(tween(140)) togetherWith fadeOut(tween(90))).using(SizeTransform(clip = false))
-                },
-                label = "reasoningHint",
-            ) { target ->
-                Text(
-                    text = reasoningHint(target),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.processText,
-                )
-            }
-        }
-
-        Text(
-            text = stringResource(R.string.reasoning_note),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 14.sp),
-            color = colors.placeholder,
-            modifier = Modifier.padding(top = 4.dp),
-        )
     }
 }
 
 /**
  * 分档滑轨。
  *
- * 一条 34dp 高的胶囊轨道，旋钮嵌在轨道里面，旋钮左边的那一段填上强调色。
+ * 一条 26dp 高的胶囊轨道，旋钮嵌在轨道里面，旋钮左边的那一段填上强调色。
  * 手感上的四件事：
  *
  * 1. **旋钮跟手，不跳格**。位置是连续量；只有「离哪一格最近」变了才回报预览。
@@ -284,15 +247,15 @@ private fun EffortTrack(
     val thumbColor = Color.White
     val thumbShadow = Color.Black.copy(alpha = 0.16f)
 
-    val trackHeight = with(density) { 34.dp.toPx() }
-    val thumbRadius = with(density) { 13.dp.toPx() }
+    val trackHeight = with(density) { 26.dp.toPx() }
+    val thumbRadius = with(density) { 15.dp.toPx() }
     val thumbGrowPx = with(density) { 1.5.dp.toPx() }
     val dotRadius = with(density) { 1.6.dp.toPx() }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(44.dp)
             .semantics {
                 stateDescription = valueText
                 progressBarRangeInfo = ProgressBarRangeInfo(
@@ -308,14 +271,14 @@ private fun EffortTrack(
             }
             .pointerInput(last, trackHeight) {
                 // 旋钮中心能到的最左 / 最右：比轨道两端各缩进半个轨道高
-                val inset = trackHeight / 2f
+                val inset = thumbRadius + thumbGrowPx
                 fun positionAt(x: Float): Float {
                     val usable = (size.width - inset * 2f).coerceAtLeast(1f)
                     return ((x - inset) / usable).coerceIn(0f, 1f) * last
                 }
 
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown()
                     dragging = true
                     var nearest = currentStop
 
@@ -339,10 +302,16 @@ private fun EffortTrack(
 
                     moveTo(down.position.x, glide = true)
                     down.consume()
+                    var released = false
                     while (true) {
                         val event = awaitPointerEvent()
                         val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!pointer.pressed) break
+                        if (pointer.isConsumed) break
+                        if (!pointer.pressed) {
+                            released = true
+                            pointer.consume()
+                            break
+                        }
                         if (pointer.position != pointer.previousPosition) {
                             moveTo(pointer.position.x, glide = false)
                         }
@@ -350,7 +319,7 @@ private fun EffortTrack(
                     }
 
                     dragging = false
-                    val landed = nearest
+                    val landed = if (released) nearest else currentStop
                     commit(landed)
                     /*
                      * 弹到落点。和上面的 snapTo 走同一个 scope，按先后顺序执行 ——
@@ -366,10 +335,10 @@ private fun EffortTrack(
     ) {
         val centerY = size.height / 2f
         val top = centerY - trackHeight / 2f
-        val inset = trackHeight / 2f
+        val inset = thumbRadius + thumbGrowPx
         val usable = (size.width - inset * 2f).coerceAtLeast(1f)
         // 回弹过冲时 position 会略微越过两端，画的时候不钳：那一下「弹」正是要看见的
-        val thumbX = inset + usable * (position.value / last)
+        val thumbX = inset + usable * (position.value / last).coerceIn(0f, 1f)
         val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
         // 轨道
@@ -382,7 +351,7 @@ private fun EffortTrack(
 
         // 填充：从最左到旋钮右缘。停在「关」那一格时是灰的，往右走一格内过渡到强调色
         val fillColor = lerp(idleFill, accent, position.value.coerceIn(0f, 1f))
-        val fillEnd = (thumbX + inset).coerceIn(trackHeight, size.width)
+        val fillEnd = (thumbX + trackHeight / 2f).coerceIn(trackHeight, size.width)
         drawRoundRect(
             color = fillColor,
             topLeft = Offset(0f, top),

@@ -97,7 +97,7 @@ private sealed interface HomeIconArt {
     data class Custom(val bitmap: ImageBitmap) : HomeIconArt
 }
 
-private val HomeIconSize = 64.dp
+private val HomeIconSize = 48.dp
 private val HomeIconShape = RoundedCornerShape(18.dp)
 
 @Composable

@@ -706,7 +706,7 @@ fun CapsuleButton(
 val MenuWidth = 196.dp
 
 /** 菜单项固定行高。官方七项一屏不挤，靠的是 44 而不是 50。 */
-private val MenuItemHeight = 44.dp
+private val MenuItemHeight = 48.dp
 
 /** 菜单与锚点的间隙。 */
 private val MenuGap = 8.dp
@@ -1137,7 +1137,7 @@ fun AppMenuItem(
                  * 除以 2.75 的 density 正好 15.5，取 15 比 16 更贴。
                  */
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 ),
                 color = contentColor,

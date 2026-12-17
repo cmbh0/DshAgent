@@ -280,7 +280,7 @@ fun HistoryDrawerContent(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = userName.ifBlank { stringResource(R.string.profile_default_name) },
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                     color = if (userName.isBlank()) {
                         colors.placeholder
                     } else {
@@ -422,7 +422,7 @@ private fun SearchBox(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalChatColors.current
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(46.dp)
             .bounceClick(PillShape, background = colors.fieldBackground, onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -432,11 +432,11 @@ private fun SearchBox(onClick: () -> Unit, modifier: Modifier = Modifier) {
             imageVector = AppIcons.Search,
             contentDescription = null,
             tint = colors.placeholder,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(19.dp),
         )
         Text(
             text = stringResource(R.string.search_hint),
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
             color = colors.placeholder,
             /*
              * 单行 + 省略：抽屉宽度是变量（0.42 时只有 165dp），
@@ -652,7 +652,7 @@ internal fun ConversationRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = highlightedTitle(conversation.title, highlightQuery, highlightColor),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                     color = if (current && !selectionMode) {
                         MaterialTheme.colorScheme.primary
                     } else {

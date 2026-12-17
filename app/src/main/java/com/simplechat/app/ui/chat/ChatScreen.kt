@@ -1795,6 +1795,7 @@ fun ChatScreen(
                             onClearCompaction = { vm.clearCompaction() },
                         )
                     },
+                    effortLabel = vm.settings.reasoningLevel.label,
                     modelLabel = vm.settings.model.displayName.ifBlank { Res.get(R.string.api_model_unset) },
                     model = vm.settings.model,
                     modelPanel = { closeModelPanel ->

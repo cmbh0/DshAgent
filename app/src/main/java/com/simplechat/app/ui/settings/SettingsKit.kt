@@ -107,7 +107,7 @@ object SettingsDimens {
     val ScreenPadding = 16.dp
 
     /** 卡片圆角。 */
-    val CardCorner = 10.dp
+    val CardCorner = 16.dp
 
     /** 行的左右 / 上下内边距与最小高度。 */
     val RowPadH = 16.dp
@@ -168,7 +168,7 @@ fun SettingsHint(
 ) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
         color = tone.color(),
         modifier = modifier.padding(horizontal = SettingsDimens.RowPadH),
     )
@@ -318,7 +318,7 @@ fun SettingsRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Normal,
                 ),
                 color = titleColor,
@@ -339,7 +339,7 @@ fun SettingsRow(
             Text(
                 text = value,
                 // 值比标题小一档、灰一档：它是状态，不是第二个标题
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                 color = valueTone.color(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -399,7 +399,7 @@ fun SettingsEmptyState(
         Spacer(Modifier.size(14.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
         )
@@ -560,7 +560,7 @@ fun SettingsButton(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp),
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1070,7 +1070,7 @@ fun <T> SettingsChoiceDialog(
                                 Text(
                                     text = option.label,
                                     style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 15.sp,
+                                        fontSize = 16.sp,
                                         fontWeight = if (current) FontWeight.Medium else FontWeight.Normal,
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -1143,7 +1143,7 @@ fun <T> SettingsChoiceDialog(
                         }
                         Text(
                             text = action.label,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }

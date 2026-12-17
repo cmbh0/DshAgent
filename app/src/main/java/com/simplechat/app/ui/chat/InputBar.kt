@@ -109,6 +109,7 @@ fun InputBar(
     approvalPanel: @Composable (dismiss: () -> Unit) -> Unit = {},
     /** 当前模型名，显示在第二行那颗胶囊上。 */
     modelLabel: String = "",
+    effortLabel: String = "",
     /**
      * 当前模型本身（不只是名字）。
      *
@@ -268,7 +269,7 @@ fun InputBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
     ) {
         // ── @ 能力包面板 ───────────────────────────
         if (voice.take == null && mentionQuery != null && mentionCandidates.isNotEmpty()) {
@@ -389,7 +390,7 @@ fun InputBar(
                 .clip(shape)
                 .background(colors.card)
                 .border(1.dp, colors.outline, shape)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             voice.take?.let { VoicePreview(it, voice::cancel) }
             // ── 「修改输入」标题行 ─────────────────────────
@@ -553,6 +554,7 @@ fun InputBar(
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                     ModelChip(
                         label = modelLabel,
+                        effort = effortLabel,
                         model = model,
                         expanded = bubble == Bubble.MODEL,
                         onClick = {
@@ -706,7 +708,7 @@ fun InputBar(
 }
 
 /** 输入栏第二行的统一控件高度。 */
-private val RowButtonSize = 32.dp
+private val RowButtonSize = 36.dp
 
 /** 第二行能开的三张小浮层 —— 同时只有一张。 */
 private enum class Bubble { NONE, CONTEXT, MODEL, APPROVAL }
@@ -799,64 +801,33 @@ private fun ApprovalChip(
  */
 @Composable
 private fun ModelChip(
+    effort: String,
     label: String,
     model: ModelInfo?,
     expanded: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalChatColors.current
-    val content = if (expanded) MaterialTheme.colorScheme.onSurface else colors.processText
-    /*
-     * 箭头要跟着开合翻转。
-     *
-     * 之前它是一颗固定的 `v`：浮层弹出来之后形状不变，同一个符号既不说
-     * "开着"也不说"点一下能收"，用户只能靠浮层本身判断。翻成 `^`，
-     * 一颗箭头同时承担"当前状态"和"再点一下的动作"。
-     */
-    val chevron by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 760f),
-        label = "modelChevron",
-    )
-
+    val content = MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier
-            .height(RowButtonSize)
+            .height(36.dp)
             .clip(PillShape)
-            .background(if (expanded) colors.fieldBackground else Color.Transparent)
-            .border(
-                width = 1.dp,
-                color = if (expanded) colors.processText else colors.outline,
-                shape = PillShape,
-            )
+            .background(if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = .10f) else colors.fieldBackground)
             .clickable(onClick = onClick)
             .semantics {
-                contentDescription = label
+                contentDescription = "$label $effort"
                 role = Role.Button
             }
-            .padding(start = 8.dp, end = 6.dp),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (model != null) {
-            ModelMark(model = model, size = 13.dp, tint = content)
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-            color = content,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = 112.dp),
-        )
-        Icon(
-            imageVector = AppIcons.ChevronDown,
-            contentDescription = null,
-            tint = colors.placeholder,
-            modifier = Modifier
-                .size(13.dp)
-                .rotate(chevron),
-        )
+        if (model != null) Icon(AppIcons.Bolt, null, tint = content, modifier = Modifier.size(15.dp))
+        Text(label, fontSize = 14.sp, color = content, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text(effort, fontSize = 13.sp, color = colors.processText, maxLines = 1)
+
     }
 }
 

@@ -364,6 +364,7 @@ private fun MessageRow(
     /** 这条回复是否处于"选中复制"模式（见菜单里的同名项）。 */
     var selecting by remember(message.id) { mutableStateOf(false) }
     BackHandler(enabled = selecting) { selecting = false }
+    val shareContext = LocalContext.current
     val isUser = message.role == MessageRole.USER
     // 流式未结束时不对这条给出编辑/删除入口，避免和落库打架
     val actionable = !message.streaming
@@ -391,6 +392,28 @@ private fun MessageRow(
                     selecting = true
                     onFoldToggle()
                 }
+                if (!isUser && ReadAloudEnabled && readAloudAvailable) {
+                    val playing = speakingId == message.id
+                    AppMenuItem(
+                        stringResource(if (playing) R.string.tts_stop else R.string.tts_speak),
+                        if (playing) AppIcons.Stop else AppIcons.Volume,
+                    ) {
+                        menuOpen = false
+                        onSpeak()
+                    }
+                }
+                // Keep the chooser transaction below the Android Binder limit.
+                if (message.content.length <= 100_000) {
+                    AppMenuItem(stringResource(R.string.files_share), AppIcons.Share) {
+                        menuOpen = false
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, message.content)
+                        }
+                        shareContext.startActivity(android.content.Intent.createChooser(send, null))
+                    }
+                }
+                AppMenuDivider()
             }
             AppMenuItem(stringResource(R.string.action_edit), AppIcons.Edit) {
                 menuOpen = false

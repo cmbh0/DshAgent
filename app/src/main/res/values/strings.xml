@@ -372,9 +372,9 @@
     <string name="mode_creative_caption">AI 创作正文，保持文风与人称统一</string>
     <string name="mode_roleplay_caption">AI 扮演角色，以对话和动作推进剧情</string>
     <string name="reasoning_off">关闭</string>
-    <string name="reasoning_low">low</string>
-    <string name="reasoning_medium">medium</string>
-    <string name="reasoning_xhigh">xhigh</string>
+    <string name="reasoning_low">低</string>
+    <string name="reasoning_medium">中</string>
+    <string name="reasoning_xhigh">超高</string>
     <string name="model_panel_effort">思考程度</string>
     <string name="model_panel_models">模型</string>
     <string name="model_panel_manage">管理配置</string>
@@ -382,8 +382,8 @@
     <string name="model_panel_default_config">默认配置</string>
     <string name="approval_chip">审批</string>
 
-    <string name="reasoning_high">high</string>
-    <string name="reasoning_max">max</string>
+    <string name="reasoning_high">高</string>
+    <string name="reasoning_max">极致</string>
 
     <!-- ── 会话列表分组 ─────────────────────────────────── -->
     <string name="group_pinned">置顶</string>
